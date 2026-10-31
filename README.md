@@ -66,3 +66,5 @@ they do not validate the installed system-bus policy or systemd activation.
 An additional isolated test triggers the production system-bus connection path
 through a temporary D-Bus `Exec` activation descriptor; it does not exercise the
 installed systemd activation unit.
+The installed D-Bus policy is also loaded into a private test bus to verify
+that an unprivileged caller can fetch snapshots but cannot request a refresh.

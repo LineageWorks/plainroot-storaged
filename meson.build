@@ -55,3 +55,10 @@ test(
   args: [files('tests/run_dbus_activation_test.sh'), storaged.full_path()],
   timeout: 20,
 )
+test(
+  'Storaged root-only refresh policy on private bus',
+  test_runner,
+  args: [files('tests/run_dbus_policy_test.sh'), storaged.full_path(),
+         files('data/org.plainroot.Storaged.conf')],
+  timeout: 20,
+)
