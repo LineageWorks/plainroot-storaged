@@ -1,0 +1,21 @@
+[Unit]
+Description=Plainroot storage catalog service
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.plainroot.Storaged
+ExecStart=/usr/bin/plainroot-storaged
+User=root
+Group=root
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

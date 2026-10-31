@@ -1,0 +1,57 @@
+# plainroot-storaged
+
+`plainroot-storaged` exposes the read-only `plainroot-storage` catalog on the
+system D-Bus. It is the service boundary for consumers such as the future XDG
+FileChooser backend. Device discovery and mount-table parsing remain in
+`plainroot-storage`; this daemon relays revisioned snapshots and coalesced
+change notifications.
+
+This first milestone does not mount, unmount, eject, probe, or modify devices.
+Local mount lifecycle and user-session network providers will be added only
+behind typed operations, caller authorization, and system-state reconciliation.
+
+## D-Bus contract
+
+The service owns `org.plainroot.Storaged`, object path
+`/org/plainroot/Storaged`, and interface `org.plainroot.Storaged1`.
+
+- `GetSnapshot` returns the revision, capture time, snapshot flags and warning
+  count, followed by typed arrays for drives, block devices, volumes, and mount
+  instances.
+- Native fields are returned as byte arrays (`ay`), preserving names and paths
+  that are not valid UTF-8.
+- `SnapshotChanged(revision, flags)` tells clients to fetch a new full snapshot.
+- `RequestRefresh` asks the catalog to coalesce a full rescan and is restricted
+  to root on the system bus.
+
+The service uses `sd-bus` and has no GIO, GLib, or UDisks dependency. The
+`--session` option is for development and isolated D-Bus tests; installed
+service activation uses the system bus.
+
+## Build
+
+The build requires Meson, a C++23 compiler, `libsystemd`, and the installed
+`plainroot-storage` development package:
+
+```sh
+meson setup build --prefix=/usr
+meson compile -C build
+meson test -C build --print-errorlogs
+meson install -C build
+```
+
+For an uninstalled workspace build, add the `plainroot-storage` build tree's
+`meson-uninstalled` directory to `PKG_CONFIG_PATH`.
+
+## Roadmap
+
+This initial service milestone bridges catalog snapshots only. The next stages
+are a D-Bus client API, authorized local-volume mount and normal-unmount
+operations, and a user-session provider for network mounts. A mount request
+will identify a catalog volume or mount instance; clients will not supply
+arbitrary device nodes, mount targets, commands, or option strings. The
+service will revalidate identities immediately before operations and reconcile
+observed mount state after lost replies or service restarts.
+
+See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
+plan, including the still-open physical hotplug acceptance check.

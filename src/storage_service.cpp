@@ -1,0 +1,352 @@
+#include "storage_service.hpp"
+
+#include <poll.h>
+#include <signal.h>
+#include <systemd/sd-bus-vtable.h>
+
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace {
+
+constexpr char kBusName[] = "org.plainroot.Storaged";
+constexpr char kObjectPath[] = "/org/plainroot/Storaged";
+constexpr char kInterface[] = "org.plainroot.Storaged1";
+
+volatile sig_atomic_t g_stopping = 0;
+
+void handle_signal(int) { g_stopping = 1; }
+
+int reply_storage_error(sd_bus_message *call,
+                        plainroot_storage_result_v1 result) {
+  const char *name = "org.plainroot.Storaged.Error.Failed";
+  if (result == PLAINROOT_STORAGE_NOT_READY)
+    name = "org.plainroot.Storaged.Error.NotReady";
+  else if (result == PLAINROOT_STORAGE_OUT_OF_MEMORY)
+    name = "org.freedesktop.DBus.Error.NoMemory";
+  else if (result == PLAINROOT_STORAGE_INVALID_ARGUMENT)
+    name = "org.freedesktop.DBus.Error.InvalidArgs";
+  return sd_bus_reply_method_errorf(call, name,
+                                    "storage catalog operation failed (%u)",
+                                    static_cast<unsigned int>(result));
+}
+
+int append_bytes(sd_bus_message *message,
+                 const plainroot_storage_bytes_v1 &bytes) {
+  if (bytes.size != 0U && bytes.data == nullptr)
+    return -EINVAL;
+  return sd_bus_message_append_array(message, SD_BUS_TYPE_BYTE, bytes.data,
+                                     bytes.size);
+}
+
+template <typename Getter>
+int append_records(sd_bus_message *message, const char *record_signature,
+                   size_t count, Getter getter) {
+  const std::string array_element_signature =
+      std::string("(") + record_signature + ")";
+  int result = sd_bus_message_open_container(message, SD_BUS_TYPE_ARRAY,
+                                             array_element_signature.c_str());
+  if (result < 0)
+    return result;
+  for (size_t index = 0; index < count; ++index) {
+    result = sd_bus_message_open_container(message, SD_BUS_TYPE_STRUCT,
+                                           record_signature);
+    if (result < 0)
+      return result;
+    result = getter(index, message);
+    if (result < 0)
+      return result;
+    result = sd_bus_message_close_container(message);
+    if (result < 0)
+      return result;
+  }
+  return sd_bus_message_close_container(message);
+}
+
+int append_drive(size_t index, sd_bus_message *message,
+                 plainroot_storage_snapshot *snapshot) {
+  plainroot_storage_drive_v1 item{};
+  item.struct_size = sizeof(item);
+  const auto result =
+      plainroot_storage_snapshot_get_drive_v1(snapshot, index, &item);
+  if (result != PLAINROOT_STORAGE_OK)
+    return -EIO;
+  for (const auto *field :
+       {&item.id, &item.sysfs_path, &item.vendor, &item.model}) {
+    const int append_result = append_bytes(message, *field);
+    if (append_result < 0)
+      return append_result;
+  }
+  return sd_bus_message_append(message, "u", item.flags);
+}
+
+int append_block_device(size_t index, sd_bus_message *message,
+                        plainroot_storage_snapshot *snapshot) {
+  plainroot_storage_block_device_v1 item{};
+  item.struct_size = sizeof(item);
+  const auto result =
+      plainroot_storage_snapshot_get_block_device_v1(snapshot, index, &item);
+  if (result != PLAINROOT_STORAGE_OK)
+    return -EIO;
+  for (const auto *field :
+       {&item.id, &item.drive_id, &item.device_node, &item.sysfs_path}) {
+    const int append_result = append_bytes(message, *field);
+    if (append_result < 0)
+      return append_result;
+  }
+  return sd_bus_message_append(message, "tuuu", item.size_bytes,
+                               item.device_major, item.device_minor,
+                               item.flags);
+}
+
+int append_volume(size_t index, sd_bus_message *message,
+                  plainroot_storage_snapshot *snapshot) {
+  plainroot_storage_volume_v1 item{};
+  item.struct_size = sizeof(item);
+  const auto result =
+      plainroot_storage_snapshot_get_volume_v1(snapshot, index, &item);
+  if (result != PLAINROOT_STORAGE_OK)
+    return -EIO;
+  for (const auto *field :
+       {&item.id, &item.block_device_id, &item.filesystem_type,
+        &item.filesystem_uuid, &item.label}) {
+    const int append_result = append_bytes(message, *field);
+    if (append_result < 0)
+      return append_result;
+  }
+  return sd_bus_message_append(message, "u", item.flags);
+}
+
+int append_mount(size_t index, sd_bus_message *message,
+                 plainroot_storage_snapshot *snapshot) {
+  plainroot_storage_mount_v1 item{};
+  item.struct_size = sizeof(item);
+  const auto result =
+      plainroot_storage_snapshot_get_mount_v1(snapshot, index, &item);
+  if (result != PLAINROOT_STORAGE_OK)
+    return -EIO;
+  for (const auto *field :
+       {&item.id, &item.source, &item.target, &item.filesystem_type}) {
+    const int append_result = append_bytes(message, *field);
+    if (append_result < 0)
+      return append_result;
+  }
+  return sd_bus_message_append(message, "ttuuu", item.mount_id,
+                               item.parent_mount_id, item.device_major,
+                               item.device_minor, item.flags);
+}
+
+int append_snapshot_arrays(sd_bus_message *reply,
+                           plainroot_storage_snapshot *snapshot) {
+  const size_t drive_count =
+      plainroot_storage_snapshot_drive_count_v1(snapshot);
+  const size_t block_count =
+      plainroot_storage_snapshot_block_device_count_v1(snapshot);
+  const size_t volume_count =
+      plainroot_storage_snapshot_volume_count_v1(snapshot);
+  const size_t mount_count =
+      plainroot_storage_snapshot_mount_count_v1(snapshot);
+
+  int result =
+      append_records(reply, "ayayayayu", drive_count,
+                     [snapshot](size_t index, sd_bus_message *message) {
+                       return append_drive(index, message, snapshot);
+                     });
+  if (result < 0)
+    return result;
+
+  result =
+      append_records(reply, "ayayayaytuuu", block_count,
+                     [snapshot](size_t index, sd_bus_message *message) {
+                       return append_block_device(index, message, snapshot);
+                     });
+  if (result < 0)
+    return result;
+
+  result = append_records(reply, "ayayayayayu", volume_count,
+                          [snapshot](size_t index, sd_bus_message *message) {
+                            return append_volume(index, message, snapshot);
+                          });
+  if (result < 0)
+    return result;
+
+  return append_records(reply, "ayayayayttuuu", mount_count,
+                        [snapshot](size_t index, sd_bus_message *message) {
+                          return append_mount(index, message, snapshot);
+                        });
+}
+
+int method_get_snapshot(sd_bus_message *call, void *userdata, sd_bus_error *) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  plainroot_storage_snapshot *snapshot = nullptr;
+  const auto result =
+      plainroot_storage_catalog_get_snapshot_v1(service.catalog, &snapshot);
+  if (result != PLAINROOT_STORAGE_OK)
+    return reply_storage_error(call, result);
+
+  plainroot_storage_snapshot_info_v1 info{};
+  info.struct_size = sizeof(info);
+  const auto info_result =
+      plainroot_storage_snapshot_get_info_v1(snapshot, &info);
+  if (info_result != PLAINROOT_STORAGE_OK) {
+    plainroot_storage_snapshot_release_v1(snapshot);
+    return reply_storage_error(call, info_result);
+  }
+
+  sd_bus_message *reply = nullptr;
+  int status = sd_bus_message_new_method_return(call, &reply);
+  if (status >= 0)
+    status = sd_bus_message_append(reply, "txuu", info.revision,
+                                   info.captured_unix_nanoseconds, info.flags,
+                                   info.warning_count);
+  if (status >= 0)
+    status = append_snapshot_arrays(reply, snapshot);
+  if (status >= 0)
+    status = sd_bus_send(service.bus, reply, nullptr);
+  if (status < 0)
+    std::fprintf(stderr, "storaged: encode/send snapshot reply failed: %s\n",
+                 std::strerror(-status));
+  sd_bus_message_unref(reply);
+  plainroot_storage_snapshot_release_v1(snapshot);
+  return status < 0 ? status : 1;
+}
+
+int method_request_refresh(sd_bus_message *call, void *userdata,
+                           sd_bus_error *) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  const auto result =
+      plainroot_storage_catalog_request_refresh_v1(service.catalog);
+  if (result != PLAINROOT_STORAGE_OK)
+    return reply_storage_error(call, result);
+  return sd_bus_reply_method_return(call, "");
+}
+
+const sd_bus_vtable kVtable[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD(
+        "GetSnapshot", "",
+        "txuua(ayayayayu)a(ayayayaytuuu)a(ayayayayayu)a(ayayayayttuuu)",
+        method_get_snapshot, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("RequestRefresh", "", "", method_request_refresh,
+                  SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_SIGNAL("SnapshotChanged", "tu", 0),
+    SD_BUS_VTABLE_END,
+};
+
+void on_catalog_snapshot(const plainroot_storage_snapshot *snapshot,
+                         uint32_t change_flags, void *userdata) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  plainroot_storage_snapshot_info_v1 info{};
+  info.struct_size = sizeof(info);
+  if (plainroot_storage_snapshot_get_info_v1(snapshot, &info) !=
+      PLAINROOT_STORAGE_OK)
+    return;
+  const int result =
+      sd_bus_emit_signal(service.bus, kObjectPath, kInterface,
+                         "SnapshotChanged", "tu", info.revision, change_flags);
+  if (result < 0)
+    std::fprintf(stderr, "plainroot-storaged: snapshot signal failed: %s\n",
+                 std::strerror(-result));
+}
+
+} // namespace
+
+int plainroot_storaged_service_start(plainroot_storaged_service *service,
+                                     bool session_bus) {
+  if (service == nullptr)
+    return -EINVAL;
+  int result = session_bus ? sd_bus_open_user(&service->bus)
+                           : sd_bus_open_system(&service->bus);
+  if (result < 0)
+    return result;
+
+  result = plainroot_storage_catalog_create_v1(&service->catalog, nullptr);
+  if (result != PLAINROOT_STORAGE_OK)
+    return -EIO;
+  service->catalog_fd =
+      plainroot_storage_catalog_notification_fd_v1(service->catalog);
+  if (service->catalog_fd < 0)
+    return -EIO;
+
+  result = sd_bus_add_object_vtable(service->bus, &service->object_slot,
+                                    kObjectPath, kInterface, kVtable, service);
+  if (result < 0)
+    return result;
+  return sd_bus_request_name(service->bus, kBusName, 0);
+}
+
+int plainroot_storaged_service_run(plainroot_storaged_service *service) {
+  if (service == nullptr || service->bus == nullptr ||
+      service->catalog == nullptr)
+    return -EINVAL;
+
+  struct sigaction action{};
+  action.sa_handler = handle_signal;
+  sigemptyset(&action.sa_mask);
+  if (sigaction(SIGINT, &action, nullptr) != 0 ||
+      sigaction(SIGTERM, &action, nullptr) != 0)
+    return -errno;
+
+  const int bus_fd = sd_bus_get_fd(service->bus);
+  if (bus_fd < 0)
+    return bus_fd;
+
+  while (!g_stopping) {
+    int result;
+    do {
+      result = sd_bus_process(service->bus, nullptr);
+    } while (result > 0);
+    if (result < 0)
+      return result;
+
+    const int bus_events = sd_bus_get_events(service->bus);
+    if (bus_events < 0)
+      return bus_events;
+    std::array<pollfd, 2> descriptors{{
+        {bus_fd, static_cast<short>(bus_events), 0},
+        {service->catalog_fd, POLLIN, 0},
+    }};
+    do {
+      result = poll(descriptors.data(), descriptors.size(), -1);
+    } while (result < 0 && errno == EINTR && !g_stopping);
+    if (result < 0) {
+      if (errno == EINTR && g_stopping)
+        break;
+      return -errno;
+    }
+
+    if ((descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+      return -EIO;
+    if ((descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+      return -EIO;
+    if ((descriptors[1].revents & POLLIN) != 0) {
+      size_t dispatched = 0;
+      const auto dispatch_result = plainroot_storage_catalog_dispatch_v1(
+          service->catalog, on_catalog_snapshot, service, &dispatched, nullptr);
+      if (dispatch_result != PLAINROOT_STORAGE_OK)
+        std::fprintf(stderr,
+                     "plainroot-storaged: catalog dispatch returned %u\n",
+                     static_cast<unsigned int>(dispatch_result));
+    }
+  }
+  return 0;
+}
+
+void plainroot_storaged_service_stop(plainroot_storaged_service *service) {
+  if (service == nullptr)
+    return;
+  if (service->object_slot != nullptr)
+    sd_bus_slot_unref(service->object_slot);
+  service->object_slot = nullptr;
+  if (service->bus != nullptr)
+    sd_bus_flush_close_unref(service->bus);
+  service->bus = nullptr;
+  if (service->catalog != nullptr)
+    (void)plainroot_storage_catalog_release_v1(service->catalog);
+  service->catalog = nullptr;
+  service->catalog_fd = -1;
+}

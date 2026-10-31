@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.plainroot.Storaged
+Exec=/usr/bin/plainroot-storaged
+User=root
+SystemdService=plainroot-storaged.service

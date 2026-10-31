@@ -1,0 +1,43 @@
+project(
+  'plainroot-storaged', 'cpp',
+  version: '0.1.0',
+  license: 'LGPL-3.0-or-later',
+  license_files: ['LICENSE', 'COPYING'],
+  meson_version: '>= 1.3.0',
+  default_options: [
+    'warning_level=3',
+    'cpp_std=c++23',
+    'default_library=shared',
+  ],
+)
+
+systemd_dep = dependency('libsystemd', method: 'pkg-config')
+storage_dep = dependency('plainroot-storage', method: 'pkg-config')
+
+storaged = executable(
+  'plainroot-storaged',
+  ['src/main.cpp', 'src/storage_service.cpp'],
+  dependencies: [systemd_dep, storage_dep],
+  install: true,
+)
+
+install_data(
+  'data/org.plainroot.Storaged.service',
+  install_dir: get_option('datadir') / 'dbus-1/system-services',
+)
+install_data(
+  'data/org.plainroot.Storaged.conf',
+  install_dir: get_option('datadir') / 'dbus-1/system.d',
+)
+install_data(
+  'data/plainroot-storaged.service',
+  install_dir: get_option('prefix') / 'lib/systemd/system',
+)
+
+test_runner = find_program('bash')
+test(
+  'Storaged read-only D-Bus snapshot bridge',
+  test_runner,
+  args: [files('tests/run_dbus_snapshot_test.sh'), storaged.full_path()],
+  timeout: 20,
+)
