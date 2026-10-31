@@ -2,10 +2,23 @@
 set -euo pipefail
 
 binary=${1:?usage: run_dbus_snapshot_test.sh PLAINROOT_STORAGED}
+mode=${2:-session}
 
 dbus-run-session -- bash -eu -c '
   binary=$1
-  "$binary" --session &
+  mode=$2
+  case "$mode" in
+    session)
+      "$binary" --session &
+      ;;
+    system-address)
+      DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" "$binary" &
+      ;;
+    *)
+      echo "unknown test mode: $mode" >&2
+      exit 2
+      ;;
+  esac
   service_pid=$!
   monitor_pid=
   monitor_log=$(mktemp)
@@ -82,4 +95,4 @@ dbus-run-session -- bash -eu -c '
     exit 1
   fi
   echo "plainroot-storaged D-Bus snapshot bridge: passed"
-' _ "$binary"
+' _ "$binary" "$mode"

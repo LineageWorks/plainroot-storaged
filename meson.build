@@ -36,8 +36,16 @@ install_data(
 
 test_runner = find_program('bash')
 test(
-  'Storaged read-only D-Bus snapshot bridge',
+  'Storaged session-bus snapshot bridge',
   test_runner,
-  args: [files('tests/run_dbus_snapshot_test.sh'), storaged.full_path()],
+  args: [files('tests/run_dbus_snapshot_test.sh'), storaged.full_path(),
+         'session'],
+  timeout: 20,
+)
+test(
+  'Storaged system-bus connection path on private bus',
+  test_runner,
+  args: [files('tests/run_dbus_snapshot_test.sh'), storaged.full_path(),
+         'system-address'],
   timeout: 20,
 )
