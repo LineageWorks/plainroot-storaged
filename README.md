@@ -45,13 +45,16 @@ For an uninstalled workspace build, add the `plainroot-storage` build tree's
 
 ## Roadmap
 
-This initial service milestone bridges catalog snapshots only. The next stages
-are a D-Bus client API, authorized local-volume mount and normal-unmount
-operations, and a user-session provider for network mounts. A mount request
-will identify a catalog volume or mount instance; clients will not supply
-arbitrary device nodes, mount targets, commands, or option strings. The
-service will revalidate identities immediately before operations and reconcile
-observed mount state after lost replies or service restarts.
+The service currently bridges catalog snapshots only. The asynchronous typed
+`sd-bus` client is provided by the separate `plainroot-storage-client` library
+in `plainroot-storage`; it delivers immutable snapshots to an application's
+creating thread without GIO or GLib. Remaining stages include authorized
+local-volume mount and normal-unmount operations, and a user-session provider
+for network mounts. A mount request will identify a catalog volume or mount
+instance; clients will not supply arbitrary device nodes, mount targets,
+commands, or option strings. The service will revalidate identities
+immediately before operations and reconcile observed mount state after lost
+replies or service restarts.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
 plan, including the still-open physical hotplug acceptance check.
