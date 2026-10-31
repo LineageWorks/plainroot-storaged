@@ -63,3 +63,6 @@ The D-Bus contract tests exercise both the development `--session` mode and the
 production system-bus connection path using `DBUS_SYSTEM_BUS_ADDRESS` pointed
 at a private test bus. They verify snapshot delivery and refresh notifications;
 they do not validate the installed system-bus policy or systemd activation.
+An additional isolated test triggers the production system-bus connection path
+through a temporary D-Bus `Exec` activation descriptor; it does not exercise the
+installed systemd activation unit.

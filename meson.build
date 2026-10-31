@@ -49,3 +49,9 @@ test(
          'system-address'],
   timeout: 20,
 )
+test(
+  'Storaged D-Bus activation through private bus',
+  test_runner,
+  args: [files('tests/run_dbus_activation_test.sh'), storaged.full_path()],
+  timeout: 20,
+)
