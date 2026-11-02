@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace plainroot::storaged::detail {
 
@@ -41,6 +42,14 @@ SftpMountpointError create_sftp_mountpoint(
     uint32_t caller_uid, std::string_view runtime_directory,
     std::string_view mount_id, SftpMountpoint *output,
     int *native_error = nullptr);
+
+/* Reopens existing Plainroot network mount-point directories without creating
+ * anything. This supports reconciling user-systemd SSHFS units after the
+ * network service restarts. Unrecognized entries are ignored; an unsafe
+ * Plainroot directory fails closed. */
+SftpMountpointError list_sftp_mountpoints(
+    uint32_t caller_uid, std::string_view runtime_directory,
+    std::vector<SftpMountpoint> *output, int *native_error = nullptr);
 
 /* Removes only this mountpoint directory via its retained parent descriptor.
  * The caller must unmount first. On failure the descriptors remain available

@@ -53,6 +53,15 @@ bool valid_username(std::string_view username) {
   });
 }
 
+bool valid_remote_path(std::string_view path) {
+  if (path.size() > kMaximumRemotePathLength ||
+      (!path.empty() && path.front() != '/'))
+    return false;
+  return std::none_of(path.begin(), path.end(), [](unsigned char value) {
+    return value < 0x20U || value == 0x7fU;
+  });
+}
+
 bool valid_runtime_directory(std::string_view path) {
   if (path.size() < 2U || path.size() > 4096U || path.front() != '/' ||
       path.back() == '/' || path.find('\0') != std::string_view::npos)
@@ -92,9 +101,8 @@ SftpMountPlanError make_sftp_mount_plan(const SftpEndpoint &endpoint,
                                        SftpMountPlan *output) {
   if (output == nullptr || caller_uid == 0U || endpoint.port == 0U ||
       !valid_host(endpoint.host) || !valid_username(endpoint.username) ||
-      endpoint.remote_path.size() > kMaximumRemotePathLength ||
-      endpoint.remote_path.find('\0') != std::string::npos ||
-      (!endpoint.remote_path.empty() && endpoint.remote_path.front() != '/'))
+      !valid_remote_path(endpoint.remote_path) ||
+      endpoint.remote_path.find('\0') != std::string::npos)
     return SftpMountPlanError::invalid_argument;
   if (!valid_runtime_directory(runtime_directory))
     return SftpMountPlanError::invalid_runtime_directory;

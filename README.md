@@ -10,8 +10,11 @@ operations through systemd transient mount units.
 The local mount lifecycle implementation has not yet passed its disposable
 live-systemd acceptance tests. The private integration harness uses fake
 systemd and catalog endpoints and must not be mistaken for a real block-device
-mount. Network mounts, eject, probing, and destructive filesystem operations
-remain outside this service milestone.
+mount. `plainroot-networkd` is a separate unprivileged user-session executable
+in this repository; it owns the first SFTP/SSHFS provider. Its service contract
+and the typed client in `plainroot-storage` are implemented and compile. Their
+isolated D-Bus acceptance and live SSHFS acceptance remain open. Eject, probing,
+and destructive filesystem operations remain outside these service milestones.
 
 ## D-Bus contract
 
@@ -56,6 +59,49 @@ The service uses `sd-bus` and has no GIO, GLib, or UDisks dependency. The
 `--session` option is for development and isolated D-Bus tests; installed
 service activation uses the system bus.
 
+## User-session SFTP service
+
+`plainroot-networkd` owns `org.plainroot.Networkd` on the user bus at
+`/org/plainroot/Networkd`, interface `org.plainroot.Networkd1`. D-Bus activation
+starts the separate `plainroot-networkd.service` user unit. It does not run in
+the privileged system Storaged process.
+
+- `ConnectSftp(host: s, username: s, port: q, remote_path: s) -> operation_id: s`
+  accepts a typed endpoint and returns a short-lived opaque operation ID.
+- `DisconnectSftp(mount_id: s) -> operation_id: s` requests ordinary
+  `fusermount3 -u`; a busy mount remains available and reports failure.
+- `GetOperation(operation_id: s) -> (kind: u, state: u, error: u,
+  mount_id: s, mount_path: s)` queries the operation while it remains in the
+  bounded in-memory history.
+- `CancelOperation(operation_id: s)` requests cancellation of an in-progress
+  connect. After systemd accepts a job, the service resolves the result and
+  does not report cancellation prematurely.
+- `GetMounts() -> (revision: t, mounts: a(sssss))` returns mount ID, path,
+  endpoint host, username, and remote path. Mounts found after a service restart
+  retain their IDs and paths; endpoint display fields may be empty because the
+  current recovery record is intentionally derived from the live mount and
+  private mount-point directory.
+- `OperationChanged(operation_id: s, mount_id: s, kind: u, state: u, error: u,
+  mount_path: s)` and `MountsChanged(revision: t)` report changes.
+
+The daemon resolves `sshfs` and `fusermount3` from trusted absolute paths. It
+constructs the SSHFS argument vector itself, requires batch authentication and
+strict known-host verification, rejects caller-provided SSHFS options, and
+mounts below `$XDG_RUNTIME_DIR/plainroot/network/`. A per-mount transient user
+systemd service owns the foreground SSHFS process. The daemon reconciles its
+private mount-point directories with `/proc/self/mountinfo` at startup and
+during its event loop, so a service restart can rediscover active mounts. It
+does not set `allow_other`, invoke a shell, or use forced or lazy unmounts.
+Credentials and host keys remain owned by the user's SSH configuration and
+agent; the D-Bus contract accepts no secrets.
+
+This server implementation has only been compiled. This host has no `sshfs`
+binary, so D-Bus activation, actual remote mounts, busy-unmount behavior,
+agent-backed authentication, connection loss, and logout cleanup still need
+runtime acceptance. The `plainroot-storage-network-client` API is implemented
+and compiles; its isolated D-Bus acceptance and chooser integration are still
+pending. The network service has no GIO or GLib dependency.
+
 ## Build
 
 The build requires Meson, a C++23 compiler, `libsystemd`, and the installed
@@ -82,9 +128,11 @@ status updates through its owner-thread dispatch callback. Private-namespace
 orchestration tests cover the operation control flow with fake Polkit,
 systemd, and catalog endpoints. The first Plainroot FileChooser integration
 lists removable volumes and already-mounted network locations, then requests
-mount and unmount operations through this client. Interactive acceptance of
-those operations with a disposable device and disposable mount remains open. A
-user-session network provider remains a later phase.
+local mount and unmount operations through this client. Interactive acceptance
+of those operations with a disposable device and disposable mount remains
+open. The first user-session SFTP provider is implemented as the separate
+`plainroot-networkd` executable described above, with a typed client in
+`plainroot-storage`. Isolated D-Bus and remote-host acceptance remain open.
 
 The local-mount policy planner rejects partial snapshots, missing or ambiguous
 volume IDs, already mounted devices, invalid `/dev` source paths, and

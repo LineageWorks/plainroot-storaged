@@ -23,6 +23,15 @@ storaged = executable(
   install: true,
 )
 
+networkd = executable(
+  'plainroot-networkd',
+  ['src/network_main.cpp', 'src/network_service.cpp',
+   'src/sftp_mount_policy.cpp', 'src/sftp_mountpoint.cpp'],
+  include_directories: include_directories('src'),
+  dependencies: [systemd_dep],
+  install: true,
+)
+
 install_data(
   'data/org.plainroot.Storaged.service',
   install_dir: get_option('datadir') / 'dbus-1/system-services',
@@ -39,6 +48,24 @@ install_data(
   'data/plainroot-storaged.service',
   install_dir: get_option('prefix') / 'lib/systemd/system',
 )
+networkd_service_config = configuration_data()
+networkd_service_config.set(
+  'BINDIR', join_paths(get_option('prefix'), get_option('bindir')),
+)
+networkd_dbus_service = configure_file(
+  input: 'data/org.plainroot.Networkd.service.in',
+  output: 'org.plainroot.Networkd.service',
+  configuration: networkd_service_config,
+)
+networkd_user_service = configure_file(
+  input: 'data/plainroot-networkd.service.in',
+  output: 'plainroot-networkd.service',
+  configuration: networkd_service_config,
+)
+install_data(networkd_dbus_service,
+  install_dir: get_option('datadir') / 'dbus-1/services')
+install_data(networkd_user_service,
+  install_dir: get_option('prefix') / 'lib/systemd/user')
 
 test_runner = find_program('bash')
 test(

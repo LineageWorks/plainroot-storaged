@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.plainroot.Networkd
+Exec=@BINDIR@/plainroot-networkd
+SystemdService=plainroot-networkd.service
