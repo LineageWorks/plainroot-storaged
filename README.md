@@ -57,14 +57,17 @@ immediately before operations and reconcile observed mount state after lost
 replies or service restarts.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
-plan, including the remaining live systemd activation acceptance check.
+plan. The live installed systemd activation check passed on 2026-11-02: the
+system bus activated Storaged, and `GetSnapshot` returned the initial complete
+catalog after its documented asynchronous scan delay. The temporary install
+files used for that check were removed afterward.
 
 The D-Bus contract tests exercise both the development `--session` mode and the
 production system-bus connection path using `DBUS_SYSTEM_BUS_ADDRESS` pointed
 at a private test bus. They verify snapshot delivery and refresh notifications;
 they do not validate the installed system-bus policy or systemd activation.
 An additional isolated test triggers the production system-bus connection path
-through a temporary D-Bus `Exec` activation descriptor; it does not exercise the
-installed systemd activation unit.
+through a temporary D-Bus `Exec` activation descriptor. A separate live host
+check exercised the installed systemd activation unit and system-bus path.
 The installed D-Bus policy is also loaded into a private test bus to verify
 that an unprivileged caller can fetch snapshots but cannot request a refresh.
