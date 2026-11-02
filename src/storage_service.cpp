@@ -344,16 +344,25 @@ int plainroot_storaged_service_run(plainroot_storaged_service *service) {
     do {
       result = sd_bus_process(service->bus, nullptr);
     } while (result > 0);
-    if (result < 0)
+    if (result < 0) {
+      std::fprintf(stderr, "plainroot-storaged: sd-bus dispatch failed: %s\n",
+                   std::strerror(-result));
       return result;
+    }
 
     const int bus_events = sd_bus_get_events(service->bus);
-    if (bus_events < 0)
+    if (bus_events < 0) {
+      std::fprintf(stderr, "plainroot-storaged: sd-bus event query failed: %s\n",
+                   std::strerror(-bus_events));
       return bus_events;
+    }
     uint64_t bus_deadline = UINT64_MAX;
     result = sd_bus_get_timeout(service->bus, &bus_deadline);
-    if (result < 0)
+    if (result < 0) {
+      std::fprintf(stderr, "plainroot-storaged: sd-bus timeout query failed: %s\n",
+                   std::strerror(-result));
       return result;
+    }
     int poll_timeout_ms = -1;
     if (bus_deadline != UINT64_MAX) {
       timespec now{};
@@ -378,13 +387,23 @@ int plainroot_storaged_service_run(plainroot_storaged_service *service) {
     if (result < 0) {
       if (errno == EINTR && g_stopping)
         break;
+      std::fprintf(stderr, "plainroot-storaged: event poll failed: %s\n",
+                   std::strerror(errno));
       return -errno;
     }
 
-    if ((descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+    if ((descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+      std::fprintf(stderr,
+                   "plainroot-storaged: sd-bus descriptor failed (revents=0x%x)\n",
+                   descriptors[0].revents);
       return -EIO;
-    if ((descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+    }
+    if ((descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+      std::fprintf(stderr,
+                   "plainroot-storaged: catalog descriptor failed (revents=0x%x)\n",
+                   descriptors[1].revents);
       return -EIO;
+    }
     if ((descriptors[1].revents & POLLIN) != 0) {
       size_t dispatched = 0;
       const auto dispatch_result = plainroot_storage_catalog_dispatch_v1(

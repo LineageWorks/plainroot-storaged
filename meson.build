@@ -97,3 +97,27 @@ test(
          operation_dbus_tests.full_path(), storaged.full_path()],
   timeout: 20,
 )
+
+operation_integration_service = executable(
+  'plainroot-storaged-operation-test-service',
+  ['src/main.cpp', 'src/storage_service.cpp', 'src/storage_operations.cpp',
+   'src/mount_policy.cpp', 'tests/fake_storage_catalog.cpp'],
+  include_directories: include_directories('src'),
+  dependencies: [systemd_dep,
+                 storage_dep.partial_dependency(compile_args: true,
+                                                includes: true)],
+)
+operation_integration_tests = executable(
+  'plainroot-storaged-operation-integration-tests',
+  'tests/operation_integration_test.cpp',
+  include_directories: include_directories('src'),
+  dependencies: systemd_dep,
+)
+test(
+  'Storaged mount lifecycle on private D-Bus and mount namespace',
+  test_runner,
+  args: [files('tests/run_operation_integration_test.sh'),
+         operation_integration_tests.full_path(),
+         operation_integration_service.full_path()],
+  timeout: 60,
+)

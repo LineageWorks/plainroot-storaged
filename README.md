@@ -8,10 +8,10 @@ notifications, and implements authorized local mount and normal-unmount
 operations through systemd transient mount units.
 
 The local mount lifecycle implementation has not yet passed its disposable
-mount acceptance tests. Do not treat the operation methods as validated for
-production use until those tests cover success, busy unmount, device removal,
-lost replies, cancellation, and service restart. Network mounts, eject, probing,
-and destructive filesystem operations remain outside this service milestone.
+live-systemd acceptance tests. The private integration harness uses fake
+systemd and catalog endpoints and must not be mistaken for a real block-device
+mount. Network mounts, eject, probing, and destructive filesystem operations
+remain outside this service milestone.
 
 ## D-Bus contract
 
@@ -77,9 +77,11 @@ The asynchronous typed `sd-bus` client is provided by the separate
 `plainroot-storage-client` library in `plainroot-storage`; it delivers
 immutable snapshots to an application's creating thread without GIO or GLib.
 Operation methods currently exist on the service but are not yet exposed by
-that client. The next stages are private-namespace operation acceptance tests,
-typed operation methods in the storage client, and integration with the
-Plainroot FileChooser. A user-session network provider remains a later phase.
+that client. Private-namespace orchestration tests now cover the operation
+control flow with fake Polkit, systemd, and catalog endpoints. Remaining stages
+are disposable live-systemd acceptance, typed operation methods in the storage
+client, and integration with the Plainroot FileChooser. A user-session network
+provider remains a later phase.
 
 The local-mount policy planner rejects partial snapshots, missing or ambiguous
 volume IDs, already mounted devices, invalid `/dev` source paths, and
@@ -108,9 +110,14 @@ failed; the service reconciles or reports `indeterminate`. Terminal operation
 records become unqueryable after ten minutes and may be evicted sooner when
 the bounded history is full. Tests cover D-Bus operation creation, caller
 scoped status access, fail-closed behavior when Polkit is unavailable, and
-state-machine transitions. They do not yet validate an authorized systemd
-mount/stop, a busy unmount, or successful catalog revalidation against a live
-volume.
+state-machine transitions. An additional integration harness runs in private
+user and mount namespaces with fake Polkit, systemd, and catalog endpoints. It
+exercises mount and read-only unit properties, unmount and busy outcomes, stale
+and partial snapshots, device disappearance during reconciliation, duplicate
+requests, and cancellation before and after dispatch. This verifies Storaged's
+orchestration without invoking the host system manager or mounting a block
+device. It does not validate actual transient-unit behavior or successful
+catalog revalidation against a live volume.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
 plan. The live installed systemd activation check passed on 2026-11-02: the
@@ -121,9 +128,9 @@ files used for that check were removed afterward.
 The D-Bus contract tests exercise both the development `--session` mode and the
 production system-bus connection path using `DBUS_SYSTEM_BUS_ADDRESS` pointed
 at a private test bus. They verify snapshot delivery, refresh notifications,
-operation method availability, and fail-closed authorization. They do not yet
-validate an authorized mount through systemd or a successful live volume
-revalidation.
+operation method availability, and fail-closed authorization. They do not
+validate an authorized mount through the real system manager or successful
+live-volume revalidation.
 An additional isolated test triggers the production system-bus connection path
 through a temporary D-Bus `Exec` activation descriptor. A separate live host
 check exercised the installed systemd activation unit and system-bus path.
