@@ -83,6 +83,20 @@ install_data(networkd_dbus_service,
 install_data(networkd_user_service,
   install_dir: get_option('prefix') / 'lib/systemd/user')
 
+networkd_activation_tests = executable(
+  'plainroot-networkd-activation-tests',
+  'tests/network_activation_test.cpp',
+  dependencies: systemd_dep,
+)
+test(
+  'Networkd Exec D-Bus activation on a private bus',
+  find_program('bash'),
+  args: [files('tests/run_network_activation_test.sh'),
+         networkd.full_path(), networkd_dbus_service, networkd_user_service,
+         networkd_activation_tests.full_path()],
+  timeout: 20,
+)
+
 test_runner = find_program('bash')
 test(
   'Storaged session-bus snapshot bridge',

@@ -14,9 +14,9 @@ mount. `plainroot-networkd` is a separate unprivileged user-session executable
 in this repository; it owns the first SFTP/SSHFS provider. Its service contract
 and the typed client in `plainroot-storage` are implemented and compile. Their
 isolated D-Bus tests exercise the client contract and the daemon against a fake
-user-systemd manager and synthetic mountinfo. D-Bus activation and live SSHFS
-acceptance remain open. Eject, probing, and destructive filesystem operations
-remain outside these service milestones.
+user-systemd manager and synthetic mountinfo. Systemd-mediated D-Bus activation
+and live SSHFS acceptance remain open. Eject, probing, and destructive
+filesystem operations remain outside these service milestones.
 
 ## D-Bus contract
 
@@ -104,10 +104,14 @@ service-restart recovery, busy normal-unmount retention, successful normal
 unmount, and cancellation. The typed client has a separate mock-bus test for
 request and signal delivery, snapshot refresh, error mapping, and owner-thread
 callbacks. These tests do not mount a host filesystem or start a real user
-systemd unit. This host has no `sshfs` binary, so D-Bus activation, actual
-remote mounts, agent-backed authentication, connection loss, and logout cleanup
-still need runtime acceptance. The network service has no GIO or GLib
-dependency.
+systemd unit. A private-bus test also checks the generated D-Bus descriptor and
+user-unit configuration, activates the built daemon through the descriptor's
+`Exec` fallback, queries its empty mount snapshot, and stops it. This confirms
+the fallback activation route and config shape, but it does not exercise
+`SystemdService=` through a live `systemd --user` manager. This host has no
+`sshfs` binary, so systemd-mediated D-Bus activation, actual remote mounts,
+agent-backed authentication, connection loss, and logout cleanup still need
+runtime acceptance. The network service has no GIO or GLib dependency.
 
 ## Build
 
