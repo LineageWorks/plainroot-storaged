@@ -13,8 +13,10 @@ systemd and catalog endpoints and must not be mistaken for a real block-device
 mount. `plainroot-networkd` is a separate unprivileged user-session executable
 in this repository; it owns the first SFTP/SSHFS provider. Its service contract
 and the typed client in `plainroot-storage` are implemented and compile. Their
-isolated D-Bus acceptance and live SSHFS acceptance remain open. Eject, probing,
-and destructive filesystem operations remain outside these service milestones.
+isolated D-Bus tests exercise the client contract and the daemon against a fake
+user-systemd manager and synthetic mountinfo. D-Bus activation and live SSHFS
+acceptance remain open. Eject, probing, and destructive filesystem operations
+remain outside these service milestones.
 
 ## D-Bus contract
 
@@ -95,12 +97,17 @@ does not set `allow_other`, invoke a shell, or use forced or lazy unmounts.
 Credentials and host keys remain owned by the user's SSH configuration and
 agent; the D-Bus contract accepts no secrets.
 
-This server implementation has only been compiled. This host has no `sshfs`
-binary, so D-Bus activation, actual remote mounts, busy-unmount behavior,
-agent-backed authentication, connection loss, and logout cleanup still need
-runtime acceptance. The `plainroot-storage-network-client` API is implemented
-and compiles; its isolated D-Bus acceptance and chooser integration are still
-pending. The network service has no GIO or GLib dependency.
+The isolated user-bus integration test starts the daemon with a private
+mountinfo fixture and a fake user-systemd manager. It checks the SFTP method
+contract, an early `JobRemoved` signal, successful connect and mount discovery,
+service-restart recovery, busy normal-unmount retention, successful normal
+unmount, and cancellation. The typed client has a separate mock-bus test for
+request and signal delivery, snapshot refresh, error mapping, and owner-thread
+callbacks. These tests do not mount a host filesystem or start a real user
+systemd unit. This host has no `sshfs` binary, so D-Bus activation, actual
+remote mounts, agent-backed authentication, connection loss, and logout cleanup
+still need runtime acceptance. The network service has no GIO or GLib
+dependency.
 
 ## Build
 

@@ -15,3 +15,10 @@ struct plainroot_network_service {
 int plainroot_network_service_start(plainroot_network_service *service);
 int plainroot_network_service_run(plainroot_network_service *service);
 void plainroot_network_service_stop(plainroot_network_service *service);
+
+#ifdef PLAINROOT_NETWORK_TESTING
+int plainroot_network_service_start_for_test(
+    plainroot_network_service *service, const char *runtime_directory,
+    const char *sshfs_path, const char *fusermount_path,
+    const char *mountinfo_path);
+#endif

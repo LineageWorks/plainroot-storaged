@@ -141,6 +141,7 @@ struct plainroot_network_service_impl {
   std::string runtime_directory;
   std::string sshfs_path;
   std::string fusermount_path;
+  std::string mountinfo_path = "/proc/self/mountinfo";
   uint64_t revision = 1;
   std::unordered_map<std::string, std::unique_ptr<Operation>> operations;
   std::deque<std::string> operation_order;
@@ -251,7 +252,7 @@ std::string decode_mountinfo_path(std::string_view value) {
 bool refresh_mount_snapshot(plainroot_network_service_impl *impl) {
   if (impl == nullptr)
     return false;
-  std::ifstream mountinfo("/proc/self/mountinfo");
+  std::ifstream mountinfo(impl->mountinfo_path);
   if (!mountinfo)
     return false;
 
@@ -1304,6 +1305,64 @@ int reconcile_existing_mounts(plainroot_network_service *service) {
   return 0;
 }
 
+int start_network_service(plainroot_network_service *service,
+                          const char *runtime_directory,
+                          const char *sshfs_path,
+                          const char *fusermount_path,
+                          const char *mountinfo_path) {
+  if (service == nullptr || runtime_directory == nullptr ||
+      sshfs_path == nullptr || fusermount_path == nullptr ||
+      mountinfo_path == nullptr)
+    return -EINVAL;
+  if (service->impl != nullptr || service->bus != nullptr ||
+      service->systemd_bus != nullptr)
+    return -EALREADY;
+  const uid_t uid = geteuid();
+  if (uid == 0U)
+    return -EPERM;
+  if (runtime_directory[0] != '/' || mountinfo_path[0] != '/' ||
+      (sshfs_path[0] != '\0' && sshfs_path[0] != '/') ||
+      (fusermount_path[0] != '\0' && fusermount_path[0] != '/'))
+    return -EINVAL;
+
+  auto *impl = new (std::nothrow) plainroot_network_service_impl{};
+  if (impl == nullptr)
+    return -ENOMEM;
+  try {
+    impl->uid = uid;
+    impl->runtime_directory = runtime_directory;
+    impl->sshfs_path = sshfs_path;
+    impl->fusermount_path = fusermount_path;
+    impl->mountinfo_path = mountinfo_path;
+  } catch (...) {
+    delete impl;
+    return -ENOMEM;
+  }
+  service->impl = impl;
+
+  int result = sd_bus_open_user(&service->bus);
+  if (result >= 0)
+    result = sd_bus_open_user(&service->systemd_bus);
+  if (result >= 0)
+    result = sd_bus_add_object_vtable(service->bus, &service->object_slot,
+                                      kObjectPath, kInterface, kNetworkVtable,
+                                      service);
+  if (result >= 0)
+    result = sd_bus_match_signal(service->systemd_bus,
+                                 &service->job_removed_slot, kSystemdName,
+                                 kSystemdPath, kSystemdInterface, "JobRemoved",
+                                 on_job_removed, service);
+  if (result >= 0)
+    result = sd_bus_request_name(service->bus, kBusName, 0);
+  if (result >= 0 && !refresh_mount_snapshot(service->impl))
+    result = -EIO;
+  if (result >= 0)
+    result = reconcile_existing_mounts(service);
+  if (result < 0)
+    plainroot_network_service_stop(service);
+  return result;
+}
+
 void reconcile_live_mounts(plainroot_network_service *service) {
   if (service == nullptr || service->impl == nullptr)
     return;
@@ -1340,51 +1399,32 @@ void reconcile_live_mounts(plainroot_network_service *service) {
 int plainroot_network_service_start(plainroot_network_service *service) {
   if (service == nullptr)
     return -EINVAL;
-  if (service->impl != nullptr || service->bus != nullptr ||
-      service->systemd_bus != nullptr)
-    return -EALREADY;
-  const uid_t uid = geteuid();
-  if (uid == 0U)
+  if (geteuid() == 0U)
     return -EPERM;
-
   const char *runtime_directory = std::getenv("XDG_RUNTIME_DIR");
   if (runtime_directory == nullptr || runtime_directory[0] != '/')
     return -EINVAL;
-
-  auto *impl = new (std::nothrow) plainroot_network_service_impl{};
-  if (impl == nullptr)
-    return -ENOMEM;
-  impl->uid = uid;
-  impl->runtime_directory = runtime_directory;
   constexpr std::array<const char *, 6> kTrustedDirectories{
       "/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin",
       "/usr/local/sbin"};
-  impl->sshfs_path = normalized_program("sshfs", kTrustedDirectories);
-  impl->fusermount_path = normalized_program("fusermount3", kTrustedDirectories);
-  service->impl = impl;
-
-  int result = sd_bus_open_user(&service->bus);
-  if (result >= 0)
-    result = sd_bus_open_user(&service->systemd_bus);
-  if (result >= 0)
-    result = sd_bus_add_object_vtable(service->bus, &service->object_slot,
-                                      kObjectPath, kInterface, kNetworkVtable,
-                                      service);
-  if (result >= 0)
-    result = sd_bus_match_signal(service->systemd_bus,
-                                 &service->job_removed_slot, kSystemdName,
-                                 kSystemdPath, kSystemdInterface, "JobRemoved",
-                                 on_job_removed, service);
-  if (result >= 0)
-    result = sd_bus_request_name(service->bus, kBusName, 0);
-  if (result >= 0 && !refresh_mount_snapshot(service->impl))
-    result = -EIO;
-  if (result >= 0)
-    result = reconcile_existing_mounts(service);
-  if (result < 0)
-    plainroot_network_service_stop(service);
-  return result;
+  const std::string sshfs_path =
+      normalized_program("sshfs", kTrustedDirectories);
+  const std::string fusermount_path =
+      normalized_program("fusermount3", kTrustedDirectories);
+  return start_network_service(service, runtime_directory, sshfs_path.c_str(),
+                               fusermount_path.c_str(),
+                               "/proc/self/mountinfo");
 }
+
+#ifdef PLAINROOT_NETWORK_TESTING
+int plainroot_network_service_start_for_test(
+    plainroot_network_service *service, const char *runtime_directory,
+    const char *sshfs_path, const char *fusermount_path,
+    const char *mountinfo_path) {
+  return start_network_service(service, runtime_directory, sshfs_path,
+                               fusermount_path, mountinfo_path);
+}
+#endif
 
 int plainroot_network_service_run(plainroot_network_service *service) {
   if (service == nullptr || service->impl == nullptr || service->bus == nullptr ||

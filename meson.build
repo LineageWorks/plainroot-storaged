@@ -32,6 +32,22 @@ networkd = executable(
   install: true,
 )
 
+network_service_tests = executable(
+  'plainroot-network-service-dbus-tests',
+  ['tests/network_service_dbus_test.cpp', 'src/network_service.cpp',
+   'src/sftp_mount_policy.cpp', 'src/sftp_mountpoint.cpp'],
+  include_directories: include_directories('src'),
+  dependencies: [systemd_dep, storage_dep],
+  cpp_args: ['-DPLAINROOT_NETWORK_TESTING'],
+)
+test(
+  'Network service D-Bus and fake user-systemd lifecycle',
+  find_program('bash'),
+  args: [files('tests/run_network_dbus_test.sh'),
+         network_service_tests.full_path()],
+  timeout: 30,
+)
+
 install_data(
   'data/org.plainroot.Storaged.service',
   install_dir: get_option('datadir') / 'dbus-1/system-services',
