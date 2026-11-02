@@ -17,12 +17,14 @@ namespace {
   } while (false)
 
 using plainroot::storaged::detail::make_mount_plan;
+using plainroot::storaged::detail::make_unmount_plan;
 using plainroot::storaged::detail::MountPlan;
 using plainroot::storaged::detail::MountPlanError;
 using plainroot::storaged::detail::MountPolicyBlockDevice;
 using plainroot::storaged::detail::MountPolicyMount;
 using plainroot::storaged::detail::MountPolicySnapshot;
 using plainroot::storaged::detail::MountPolicyVolume;
+using plainroot::storaged::detail::UnmountPlan;
 
 MountPolicySnapshot vfat_snapshot() {
   MountPolicySnapshot snapshot;
@@ -60,7 +62,9 @@ int main() {
         MountPlanError::partial_snapshot);
   snapshot.flags = 0;
 
-  snapshot.mounts.push_back({"/mnt/existing", 8, 17});
+  snapshot.mounts.push_back(
+      {"/mnt/existing", 8, 17, "M-existing", "vfat",
+       PLAINROOT_STORAGE_MOUNT_BLOCK_BACKED});
   CHECK(make_mount_plan(snapshot, "V-1", 1000, 1000, false, &plan) ==
         MountPlanError::already_mounted);
   snapshot.mounts.clear();
@@ -101,6 +105,28 @@ int main() {
         MountPlanError::none);
   CHECK(!plan.read_only);
   CHECK(plan.options == "nosuid,nodev");
+
+  auto owned_snapshot = vfat_snapshot();
+  owned_snapshot.mounts.push_back(
+      {"/run/media/plainroot/u1000/v562d31", 8, 17, "M-1", "vfat",
+       PLAINROOT_STORAGE_MOUNT_BLOCK_BACKED});
+  UnmountPlan unmount_plan;
+  CHECK(make_unmount_plan(owned_snapshot, "M-1", 1000, &unmount_plan) ==
+        MountPlanError::none);
+  CHECK(unmount_plan.target == "/run/media/plainroot/u1000/v562d31");
+  CHECK(unmount_plan.unit_name ==
+        "run-media-plainroot-u1000-v562d31.mount");
+  CHECK(make_unmount_plan(owned_snapshot, "M-1", 1001, &unmount_plan) ==
+        MountPlanError::mount_not_owned);
+  CHECK(make_unmount_plan(owned_snapshot, "M-404", 1000, &unmount_plan) ==
+        MountPlanError::mount_not_found);
+  owned_snapshot.mounts[0].flags |= PLAINROOT_STORAGE_MOUNT_NETWORK;
+  CHECK(make_unmount_plan(owned_snapshot, "M-1", 1000, &unmount_plan) ==
+        MountPlanError::mount_not_owned);
+  owned_snapshot.mounts[0].flags &= ~PLAINROOT_STORAGE_MOUNT_NETWORK;
+  owned_snapshot.mounts[0].device_minor = 18;
+  CHECK(make_unmount_plan(owned_snapshot, "M-1", 1000, &unmount_plan) ==
+        MountPlanError::mount_not_owned);
 
   std::puts("plainroot-storaged mount policy: passed");
   return 0;

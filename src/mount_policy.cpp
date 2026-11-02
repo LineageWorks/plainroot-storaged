@@ -155,4 +155,77 @@ MountPlanError make_mount_plan(const MountPolicySnapshot &snapshot,
   return MountPlanError::none;
 }
 
+MountPlanError make_unmount_plan(const MountPolicySnapshot &snapshot,
+                                 std::string_view mount_id,
+                                 uint32_t caller_uid, UnmountPlan *output) {
+  if (output == nullptr || mount_id.empty() || mount_id.size() > 64 ||
+      mount_id.find('\0') != std::string_view::npos)
+    return MountPlanError::invalid_argument;
+  if ((snapshot.flags & PLAINROOT_STORAGE_SNAPSHOT_PARTIAL) != 0)
+    return MountPlanError::partial_snapshot;
+
+  const MountPolicyMount *mount = nullptr;
+  for (const auto &candidate : snapshot.mounts) {
+    if (candidate.id != mount_id)
+      continue;
+    if (mount != nullptr)
+      return MountPlanError::invalid_argument;
+    mount = &candidate;
+  }
+  if (mount == nullptr)
+    return MountPlanError::mount_not_found;
+  if ((mount->flags & PLAINROOT_STORAGE_MOUNT_BLOCK_BACKED) == 0 ||
+      (mount->flags & PLAINROOT_STORAGE_MOUNT_NETWORK) != 0)
+    return MountPlanError::mount_not_owned;
+  if (!supported_filesystem(mount->filesystem_type))
+    return MountPlanError::unsupported_filesystem;
+
+  const std::string prefix = "/run/media/plainroot/u" +
+                             std::to_string(caller_uid) + "/v";
+  if (!mount->target.starts_with(prefix))
+    return MountPlanError::mount_not_owned;
+  const std::string_view encoded_volume_id(mount->target.data() + prefix.size(),
+                                           mount->target.size() - prefix.size());
+  if (encoded_volume_id.empty() || encoded_volume_id.size() % 2 != 0)
+    return MountPlanError::mount_not_owned;
+  for (const char value : encoded_volume_id) {
+    if (!((value >= '0' && value <= '9') ||
+          (value >= 'a' && value <= 'f')))
+      return MountPlanError::mount_not_owned;
+  }
+
+  const MountPolicyVolume *volume = nullptr;
+  for (const auto &candidate : snapshot.volumes) {
+    if (hex_encode(candidate.id) != encoded_volume_id)
+      continue;
+    if (volume != nullptr)
+      return MountPlanError::invalid_argument;
+    volume = &candidate;
+  }
+  if (volume == nullptr || volume->filesystem_type != mount->filesystem_type)
+    return MountPlanError::mount_not_owned;
+
+  const MountPolicyBlockDevice *block_device = nullptr;
+  for (const auto &candidate : snapshot.block_devices) {
+    if (candidate.id != volume->block_device_id)
+      continue;
+    if (block_device != nullptr)
+      return MountPlanError::invalid_argument;
+    block_device = &candidate;
+  }
+  if (block_device == nullptr ||
+      block_device->device_major != mount->device_major ||
+      block_device->device_minor != mount->device_minor)
+    return MountPlanError::mount_not_owned;
+
+  UnmountPlan plan;
+  plan.mount_id.assign(mount_id);
+  plan.target = mount->target;
+  plan.unit_name = mount_unit_name(plan.target);
+  plan.device_major = mount->device_major;
+  plan.device_minor = mount->device_minor;
+  *output = std::move(plan);
+  return MountPlanError::none;
+}
+
 } // namespace plainroot::storaged::detail

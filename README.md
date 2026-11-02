@@ -63,6 +63,10 @@ allowlist. It derives targets below `/run/media/plainroot/` from the caller UID
 and opaque catalog ID, and generates `nosuid,nodev` options plus owner-only
 `uid`, `gid`, `fmask`, and `dmask` settings for VFAT, MSDOS, exFAT, and NTFS3.
 Read-only requests, read-only devices, and ISO9660 plans include `ro`.
+The normal-unmount planner accepts only block-backed local mounts at the
+exact per-user target derived from a catalog volume ID; it verifies that the
+mount's filesystem type and device number still match that volume. Neither
+planner performs a mount-table mutation or calls systemd.
 `plainroot-storage` now exposes a metadata-only live volume revalidation API,
 which compares the immutable snapshot with udev identity and filesystem
 metadata, read-only state, and the block node's current device number. The
