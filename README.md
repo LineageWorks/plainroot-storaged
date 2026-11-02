@@ -80,9 +80,11 @@ The client also exposes queued typed mount, unmount, operation-query, and
 cancellation requests, delivering request completions and coalesced operation
 status updates through its owner-thread dispatch callback. Private-namespace
 orchestration tests cover the operation control flow with fake Polkit,
-systemd, and catalog endpoints. Remaining stages are disposable live-systemd
-acceptance and integration with the Plainroot FileChooser. A user-session
-network provider remains a later phase.
+systemd, and catalog endpoints. The first Plainroot FileChooser integration
+lists removable volumes and already-mounted network locations, then requests
+mount and unmount operations through this client. Interactive acceptance of
+those operations with a disposable device and disposable mount remains open. A
+user-session network provider remains a later phase.
 
 The local-mount policy planner rejects partial snapshots, missing or ambiguous
 volume IDs, already mounted devices, invalid `/dev` source paths, and
