@@ -71,3 +71,10 @@ mount_policy_tests = executable(
   dependencies: storage_dep,
 )
 test('Storaged local mount policy', mount_policy_tests)
+
+operation_state_tests = executable(
+  'plainroot-storaged-operation-state-tests',
+  'tests/operation_state_test.cpp',
+  include_directories: include_directories('src'),
+)
+test('Storaged operation state transitions', operation_state_tests)

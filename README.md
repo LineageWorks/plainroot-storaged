@@ -56,15 +56,23 @@ commands, or option strings. The service will revalidate identities
 immediately before operations and reconcile observed mount state after lost
 replies or service restarts.
 
-The first local-mount policy gate now contains an internal, side-effect-free
-planner. It rejects partial snapshots, missing or ambiguous volume IDs, already
-mounted devices, invalid `/dev` source paths, and filesystems outside the local
+The local-mount policy gate contains an internal, side-effect-free planner. It
+rejects partial snapshots, missing or ambiguous volume IDs, already mounted
+devices, invalid `/dev` source paths, and filesystems outside the local
 allowlist. It derives targets below `/run/media/plainroot/` from the caller UID
 and opaque catalog ID, and generates `nosuid,nodev` options plus owner-only
 `uid`, `gid`, `fmask`, and `dmask` settings for VFAT, MSDOS, exFAT, and NTFS3.
-Read-only requests, read-only devices, and ISO9660 plans include `ro`. This
-planner does not yet revalidate a live device node, authorize callers, contact
-systemd, or mount anything.
+Read-only requests, read-only devices, and ISO9660 plans include `ro`.
+`plainroot-storage` now exposes a metadata-only live volume revalidation API,
+which compares the immutable snapshot with udev identity and filesystem
+metadata, read-only state, and the block node's current device number. The
+service does not yet request a fresh snapshot for operations, invoke that API,
+authorize callers, contact systemd, or mount anything.
+
+Storaged also now defines a tested operation state machine. It permits
+cancellation before systemd dispatch; after dispatch, caller cancellation does
+not imply the unit failed, so the operation must reconcile or end
+indeterminate.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
 plan. The live installed systemd activation check passed on 2026-11-02: the
