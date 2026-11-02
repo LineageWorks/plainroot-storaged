@@ -56,6 +56,16 @@ commands, or option strings. The service will revalidate identities
 immediately before operations and reconcile observed mount state after lost
 replies or service restarts.
 
+The first local-mount policy gate now contains an internal, side-effect-free
+planner. It rejects partial snapshots, missing or ambiguous volume IDs, already
+mounted devices, invalid `/dev` source paths, and filesystems outside the local
+allowlist. It derives targets below `/run/media/plainroot/` from the caller UID
+and opaque catalog ID, and generates `nosuid,nodev` options plus owner-only
+`uid`, `gid`, `fmask`, and `dmask` settings for VFAT, MSDOS, exFAT, and NTFS3.
+Read-only requests, read-only devices, and ISO9660 plans include `ro`. This
+planner does not yet revalidate a live device node, authorize callers, contact
+systemd, or mount anything.
+
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
 plan. The live installed systemd activation check passed on 2026-11-02: the
 system bus activated Storaged, and `GetSnapshot` returned the initial complete

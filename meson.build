@@ -16,7 +16,8 @@ storage_dep = dependency('plainroot-storage', method: 'pkg-config')
 
 storaged = executable(
   'plainroot-storaged',
-  ['src/main.cpp', 'src/storage_service.cpp'],
+  ['src/main.cpp', 'src/storage_service.cpp', 'src/mount_policy.cpp'],
+  include_directories: include_directories('src'),
   dependencies: [systemd_dep, storage_dep],
   install: true,
 )
@@ -62,3 +63,11 @@ test(
          files('data/org.plainroot.Storaged.conf')],
   timeout: 20,
 )
+
+mount_policy_tests = executable(
+  'plainroot-storaged-mount-policy-tests',
+  ['tests/mount_policy_test.cpp', 'src/mount_policy.cpp'],
+  include_directories: include_directories('src'),
+  dependencies: storage_dep,
+)
+test('Storaged local mount policy', mount_policy_tests)
