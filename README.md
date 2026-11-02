@@ -76,12 +76,13 @@ For an uninstalled workspace build, add the `plainroot-storage` build tree's
 The asynchronous typed `sd-bus` client is provided by the separate
 `plainroot-storage-client` library in `plainroot-storage`; it delivers
 immutable snapshots to an application's creating thread without GIO or GLib.
-Operation methods currently exist on the service but are not yet exposed by
-that client. Private-namespace orchestration tests now cover the operation
-control flow with fake Polkit, systemd, and catalog endpoints. Remaining stages
-are disposable live-systemd acceptance, typed operation methods in the storage
-client, and integration with the Plainroot FileChooser. A user-session network
-provider remains a later phase.
+The client also exposes queued typed mount, unmount, operation-query, and
+cancellation requests, delivering request completions and coalesced operation
+status updates through its owner-thread dispatch callback. Private-namespace
+orchestration tests cover the operation control flow with fake Polkit,
+systemd, and catalog endpoints. Remaining stages are disposable live-systemd
+acceptance and integration with the Plainroot FileChooser. A user-session
+network provider remains a later phase.
 
 The local-mount policy planner rejects partial snapshots, missing or ambiguous
 volume IDs, already mounted devices, invalid `/dev` source paths, and
