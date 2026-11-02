@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>PlainrootDE</vendor>
+  <vendor_url>https://github.com/LineageWorks</vendor_url>
+  <action id="org.plainroot.storaged.mount-local">
+    <description>Mount a local storage volume</description>
+    <description xml:lang="de">Ein lokales Speichermedium einhängen</description>
+    <description xml:lang="ru">Подключить локальный том</description>
+    <description xml:lang="ar">وصّل وحدة تخزين محلية</description>
+    <description xml:lang="he">חיבור אמצעי אחסון מקומי</description>
+    <message>Authentication is required to mount a local storage volume</message>
+    <message xml:lang="de">Zum Einhängen eines lokalen Speichermediums ist eine Authentifizierung erforderlich</message>
+    <message xml:lang="ru">Для подключения локального тома требуется аутентификация</message>
+    <message xml:lang="ar">المصادقة مطلوبة لوصل وحدة تخزين محلية</message>
+    <message xml:lang="he">נדרש אימות כדי לחבר אמצעי אחסון מקומי</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+  <action id="org.plainroot.storaged.unmount-local">
+    <description>Unmount a Plainroot storage volume</description>
+    <description xml:lang="de">Ein Plainroot-Speichermedium aushängen</description>
+    <description xml:lang="ru">Отключить том Plainroot</description>
+    <description xml:lang="ar">أزل توصيل وحدة تخزين Plainroot</description>
+    <description xml:lang="he">ניתוק אמצעי אחסון של Plainroot</description>
+    <message>Authentication is required to unmount a Plainroot storage volume</message>
+    <message xml:lang="de">Zum Aushängen eines Plainroot-Speichermediums ist eine Authentifizierung erforderlich</message>
+    <message xml:lang="ru">Для отключения тома Plainroot требуется аутентификация</message>
+    <message xml:lang="ar">المصادقة مطلوبة لإزالة توصيل وحدة تخزين Plainroot</message>
+    <message xml:lang="he">נדרש אימות כדי לנתק אמצעי אחסון של Plainroot</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

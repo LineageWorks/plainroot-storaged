@@ -113,6 +113,7 @@ int main() {
   UnmountPlan unmount_plan;
   CHECK(make_unmount_plan(owned_snapshot, "M-1", 1000, &unmount_plan) ==
         MountPlanError::none);
+  CHECK(unmount_plan.volume_id == "V-1");
   CHECK(unmount_plan.target == "/run/media/plainroot/u1000/v562d31");
   CHECK(unmount_plan.unit_name ==
         "run-media-plainroot-u1000-v562d31.mount");

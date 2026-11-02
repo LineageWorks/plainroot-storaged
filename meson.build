@@ -16,7 +16,8 @@ storage_dep = dependency('plainroot-storage', method: 'pkg-config')
 
 storaged = executable(
   'plainroot-storaged',
-  ['src/main.cpp', 'src/storage_service.cpp', 'src/mount_policy.cpp'],
+  ['src/main.cpp', 'src/storage_service.cpp', 'src/storage_operations.cpp',
+   'src/mount_policy.cpp'],
   include_directories: include_directories('src'),
   dependencies: [systemd_dep, storage_dep],
   install: true,
@@ -29,6 +30,10 @@ install_data(
 install_data(
   'data/org.plainroot.Storaged.conf',
   install_dir: get_option('datadir') / 'dbus-1/system.d',
+)
+install_data(
+  'data/org.plainroot.storaged.policy',
+  install_dir: get_option('datadir') / 'polkit-1/actions',
 )
 install_data(
   'data/plainroot-storaged.service',
@@ -78,3 +83,17 @@ operation_state_tests = executable(
   include_directories: include_directories('src'),
 )
 test('Storaged operation state transitions', operation_state_tests)
+
+operation_dbus_tests = executable(
+  'plainroot-storaged-operation-dbus-tests',
+  'tests/operation_dbus_test.cpp',
+  include_directories: include_directories('src'),
+  dependencies: systemd_dep,
+)
+test(
+  'Storaged operation authorization on a private bus',
+  test_runner,
+  args: [files('tests/run_operation_dbus_test.sh'),
+         operation_dbus_tests.full_path(), storaged.full_path()],
+  timeout: 20,
+)

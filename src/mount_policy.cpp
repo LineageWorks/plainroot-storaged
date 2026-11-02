@@ -220,6 +220,7 @@ MountPlanError make_unmount_plan(const MountPolicySnapshot &snapshot,
 
   UnmountPlan plan;
   plan.mount_id.assign(mount_id);
+  plan.volume_id = volume->id;
   plan.target = mount->target;
   plan.unit_name = mount_unit_name(plan.target);
   plan.device_major = mount->device_major;

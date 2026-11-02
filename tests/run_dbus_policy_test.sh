@@ -88,5 +88,25 @@ dbus-run-session --config-file="$config" -- bash -eu -c '
     cat "$error_file" >&2
     exit 1
   fi
+
+  for method in MountVolume UnmountMount GetOperation CancelOperation; do
+    if [[ "$method" == MountVolume ]]; then
+      args=(ayb 0 false)
+    else
+      args=(ay 0)
+    fi
+    if timeout 1s busctl --user call org.plainroot.Storaged \
+      /org/plainroot/Storaged org.plainroot.Storaged1 "$method" \
+      "${args[@]}" >"$error_file" 2>&1; then
+      echo "FAIL: invalid $method request unexpectedly succeeded" >&2
+      exit 1
+    fi
+    if ! grep -Eiq "InvalidArgs|invalid storage operation request" \
+      "$error_file"; then
+      echo "FAIL: $method was blocked by bus policy or failed unexpectedly:" >&2
+      cat "$error_file" >&2
+      exit 1
+    fi
+  done
   echo "plainroot-storaged unprivileged D-Bus policy: passed"
 ' _ "$temporary_root/error"

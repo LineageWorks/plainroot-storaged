@@ -1,15 +1,20 @@
 #include "storage_service.hpp"
 
+#include "storage_operations.hpp"
+
 #include <poll.h>
 #include <signal.h>
 #include <systemd/sd-bus-vtable.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <time.h>
 
 namespace {
 
@@ -225,6 +230,31 @@ int method_request_refresh(sd_bus_message *call, void *userdata,
   return sd_bus_reply_method_return(call, "");
 }
 
+int method_mount_volume(sd_bus_message *call, void *userdata,
+                        sd_bus_error *error) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  return plainroot_storaged_operations_mount(call, service.operations, error);
+}
+
+int method_unmount_mount(sd_bus_message *call, void *userdata,
+                         sd_bus_error *error) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  return plainroot_storaged_operations_unmount(call, service.operations,
+                                               error);
+}
+
+int method_get_operation(sd_bus_message *call, void *userdata,
+                         sd_bus_error *error) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  return plainroot_storaged_operations_get(call, service.operations, error);
+}
+
+int method_cancel_operation(sd_bus_message *call, void *userdata,
+                            sd_bus_error *error) {
+  auto &service = *static_cast<plainroot_storaged_service *>(userdata);
+  return plainroot_storaged_operations_cancel(call, service.operations, error);
+}
+
 const sd_bus_vtable kVtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD(
@@ -233,7 +263,16 @@ const sd_bus_vtable kVtable[] = {
         method_get_snapshot, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("RequestRefresh", "", "", method_request_refresh,
                   SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("MountVolume", "ayb", "ay", method_mount_volume,
+                  SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("UnmountMount", "ay", "ay", method_unmount_mount,
+                  SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("GetOperation", "ay", "uuut", method_get_operation,
+                  SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("CancelOperation", "ay", "", method_cancel_operation,
+                  SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_SIGNAL("SnapshotChanged", "tu", 0),
+    SD_BUS_SIGNAL("OperationChanged", "ayayuuut", 0),
     SD_BUS_VTABLE_END,
 };
 
@@ -245,6 +284,7 @@ void on_catalog_snapshot(const plainroot_storage_snapshot *snapshot,
   if (plainroot_storage_snapshot_get_info_v1(snapshot, &info) !=
       PLAINROOT_STORAGE_OK)
     return;
+  plainroot_storaged_operations_on_snapshot(service.operations, snapshot);
   const int result =
       sd_bus_emit_signal(service.bus, kObjectPath, kInterface,
                          "SnapshotChanged", "tu", info.revision, change_flags);
@@ -267,6 +307,10 @@ int plainroot_storaged_service_start(plainroot_storaged_service *service,
   result = plainroot_storage_catalog_create_v1(&service->catalog, nullptr);
   if (result != PLAINROOT_STORAGE_OK)
     return -EIO;
+  result = plainroot_storaged_operations_create(
+      service->bus, service->catalog, &service->operations);
+  if (result < 0)
+    return result;
   service->catalog_fd =
       plainroot_storage_catalog_notification_fd_v1(service->catalog);
   if (service->catalog_fd < 0)
@@ -306,12 +350,30 @@ int plainroot_storaged_service_run(plainroot_storaged_service *service) {
     const int bus_events = sd_bus_get_events(service->bus);
     if (bus_events < 0)
       return bus_events;
+    uint64_t bus_deadline = UINT64_MAX;
+    result = sd_bus_get_timeout(service->bus, &bus_deadline);
+    if (result < 0)
+      return result;
+    int poll_timeout_ms = -1;
+    if (bus_deadline != UINT64_MAX) {
+      timespec now{};
+      if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return -errno;
+      const uint64_t now_usec = static_cast<uint64_t>(now.tv_sec) * 1000000U +
+                                static_cast<uint64_t>(now.tv_nsec) / 1000U;
+      const uint64_t remaining_usec =
+          bus_deadline > now_usec ? bus_deadline - now_usec : 0;
+      const uint64_t remaining_msec = remaining_usec / 1000U +
+                                      (remaining_usec % 1000U != 0U ? 1U : 0U);
+      poll_timeout_ms = static_cast<int>(
+          std::min<uint64_t>(remaining_msec, static_cast<uint64_t>(INT_MAX)));
+    }
     std::array<pollfd, 2> descriptors{{
         {bus_fd, static_cast<short>(bus_events), 0},
         {service->catalog_fd, POLLIN, 0},
     }};
     do {
-      result = poll(descriptors.data(), descriptors.size(), -1);
+      result = poll(descriptors.data(), descriptors.size(), poll_timeout_ms);
     } while (result < 0 && errno == EINTR && !g_stopping);
     if (result < 0) {
       if (errno == EINTR && g_stopping)
@@ -342,6 +404,9 @@ void plainroot_storaged_service_stop(plainroot_storaged_service *service) {
   if (service->object_slot != nullptr)
     sd_bus_slot_unref(service->object_slot);
   service->object_slot = nullptr;
+  if (service->operations != nullptr)
+    plainroot_storaged_operations_destroy(service->operations);
+  service->operations = nullptr;
   if (service->bus != nullptr)
     sd_bus_flush_close_unref(service->bus);
   service->bus = nullptr;

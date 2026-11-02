@@ -52,6 +52,11 @@ dbus-run-session -- bash -eu -c '
   grep -q "GetSnapshot" <<<"$contract"
   grep -q "RequestRefresh" <<<"$contract"
   grep -q "SnapshotChanged" <<<"$contract"
+  grep -q "MountVolume" <<<"$contract"
+  grep -q "UnmountMount" <<<"$contract"
+  grep -q "GetOperation" <<<"$contract"
+  grep -q "CancelOperation" <<<"$contract"
+  grep -q "OperationChanged" <<<"$contract"
   expected_signature="txuua(ayayayayu)a(ayayayaytuuu)a(ayayayayayu)a(ayayayayttuuu)"
   if [[ "$contract" != *"$expected_signature"* ]]; then
     echo "FAIL: D-Bus snapshot signature changed unexpectedly" >&2

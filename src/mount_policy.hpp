@@ -65,6 +65,7 @@ struct MountPlan {
 
 struct UnmountPlan {
   std::string mount_id;
+  std::string volume_id;
   std::string target;
   std::string unit_name;
   uint32_t device_major = 0;

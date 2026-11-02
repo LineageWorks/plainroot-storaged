@@ -35,7 +35,10 @@ enum class OperationError : uint8_t {
   busy,
   systemd_failed,
   cancelled,
+  authorization_unavailable,
+  catalog_failed,
   outcome_unknown,
+  mountpoint_unavailable,
 };
 
 struct OperationStatus {
