@@ -84,6 +84,13 @@ sftp_mount_policy_tests = executable(
 )
 test('Storaged SFTP mount policy', sftp_mount_policy_tests)
 
+sftp_mountpoint_tests = executable(
+  'plainroot-storaged-sftp-mountpoint-tests',
+  ['tests/sftp_mountpoint_test.cpp', 'src/sftp_mountpoint.cpp'],
+  include_directories: include_directories('src'),
+)
+test('Storaged SFTP mountpoint ownership', sftp_mountpoint_tests)
+
 operation_state_tests = executable(
   'plainroot-storaged-operation-state-tests',
   'tests/operation_state_test.cpp',
