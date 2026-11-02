@@ -57,7 +57,7 @@ immediately before operations and reconcile observed mount state after lost
 replies or service restarts.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
-plan, including the still-open physical hotplug acceptance check.
+plan, including the remaining live systemd activation acceptance check.
 
 The D-Bus contract tests exercise both the development `--session` mode and the
 production system-bus connection path using `DBUS_SYSTEM_BUS_ADDRESS` pointed
