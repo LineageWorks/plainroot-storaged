@@ -223,8 +223,13 @@ exercises mount and read-only unit properties, unmount and busy outcomes, stale
 and partial snapshots, device disappearance during reconciliation, duplicate
 requests, and cancellation before and after dispatch. This verifies Storaged's
 orchestration without invoking the host system manager or mounting a block
-device. It does not validate actual transient-unit behavior or successful
-catalog revalidation against a live volume.
+device. Separate live acceptance on 2026-11-03 mounted the disposable VFAT
+`/dev/sdb1` read/write through Storaged, verified a user write/read/delete, and
+unmounted it normally. This exercised live catalog revalidation and transient
+systemd mount behavior. Busy unmount, unplug during an operation, and
+service-restart recovery remain open. The acceptance also fixed Polkit's
+struct-shaped authorization reply parsing and secure per-user mountpoint
+traversal; the fake-Polkit integration test matches the live reply signature.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
 plan. The live installed systemd activation check passed on 2026-11-02: the
@@ -237,7 +242,8 @@ production system-bus connection path using `DBUS_SYSTEM_BUS_ADDRESS` pointed
 at a private test bus. They verify snapshot delivery, refresh notifications,
 operation method availability, and fail-closed authorization. They do not
 validate an authorized mount through the real system manager or successful
-live-volume revalidation.
+live-volume revalidation; the separate 2026-11-03 acceptance above covers that
+path for the disposable VFAT volume.
 An additional isolated test triggers the production system-bus connection path
 through a temporary D-Bus `Exec` activation descriptor. A separate live host
 check exercised the installed systemd activation unit and system-bus path.
