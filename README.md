@@ -16,9 +16,11 @@ and the typed client in `plainroot-storage` are implemented and compile. Their
 isolated D-Bus tests exercise the client contract and the daemon against a fake
 user-systemd manager and synthetic mountinfo. Host runtime acceptance has
 verified systemd-mediated activation and fail-closed rejection of an unknown
-SSH host key. A successful live SSHFS mount remains open because this runtime
-denies FUSE mounting. Eject, probing, and destructive filesystem operations
-remain outside these service milestones.
+SSH host key. A direct read-only SSHFS mount and file read succeeded inside a
+disposable unprivileged user and mount namespace, but the `plainroot-networkd`
+transient user-systemd mount lifecycle has not yet been accepted end to end.
+The host-level FUSE mount is denied outside that namespace. Eject, probing, and
+destructive filesystem operations remain outside these service milestones.
 
 ## D-Bus contract
 
@@ -120,9 +122,12 @@ operation that stays active without producing a mount. After the local SSHD
 was enabled, batch key-based SSH to `localhost` succeeded and a known-host
 `ConnectSftp` request reached FUSE setup. `fusermount3` then returned
 `Operation not permitted`; the operation resolved in about 162 ms and left no
-mount or mountpoint. Successful mount, agent-backed authentication,
-connection loss, and logout cleanup still need acceptance in a FUSE-capable
-runtime.
+mount or mountpoint. A separate direct SSHFS check mounted `localhost:/etc`
+read-only in a disposable user and mount namespace and read `os-release`
+successfully before clean unmount. This confirms SSHFS and FUSE can work in
+this host when the service and mount share that namespace; the real networkd
+transient-unit path, agent-backed authentication, connection loss, and logout
+cleanup still need acceptance.
 The network service has no GIO or GLib dependency.
 
 ## Build
