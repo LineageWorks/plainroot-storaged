@@ -209,6 +209,54 @@ bool read_exec_command(sd_bus_message *call, const char *property_name,
   return result >= 0 && found;
 }
 
+bool read_mount_start_policy(sd_bus_message *call, uint64_t *timeout_usec,
+                             int *send_sigkill) {
+  if (call == nullptr || timeout_usec == nullptr || send_sigkill == nullptr ||
+      sd_bus_message_rewind(call, 1) < 0)
+    return false;
+  const char *unit_name = nullptr;
+  const char *mode = nullptr;
+  if (sd_bus_message_read(call, "ss", &unit_name, &mode) <= 0 ||
+      unit_name == nullptr || mode == nullptr ||
+      sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY, "(sv)") <= 0)
+    return false;
+
+  bool found_timeout = false;
+  bool found_sigkill = false;
+  int result = 0;
+  while ((result = sd_bus_message_enter_container(
+              call, SD_BUS_TYPE_STRUCT, "sv")) > 0) {
+    const char *key = nullptr;
+    char type = 0;
+    const char *contents = nullptr;
+    if (sd_bus_message_read(call, "s", &key) <= 0 || key == nullptr ||
+        sd_bus_message_peek_type(call, &type, &contents) <= 0 ||
+        type != SD_BUS_TYPE_VARIANT || contents == nullptr ||
+        sd_bus_message_enter_container(call, SD_BUS_TYPE_VARIANT,
+                                       contents) <= 0)
+      return false;
+
+    bool property_ok = true;
+    if (std::strcmp(key, "TimeoutStartUSec") == 0) {
+      property_ok = std::strcmp(contents, "t") == 0 &&
+                    sd_bus_message_read(call, "t", timeout_usec) > 0;
+      found_timeout = property_ok;
+    } else if (std::strcmp(key, "SendSIGKILL") == 0) {
+      property_ok = std::strcmp(contents, "b") == 0 &&
+                    sd_bus_message_read(call, "b", send_sigkill) > 0;
+      found_sigkill = property_ok;
+    } else {
+      property_ok = sd_bus_message_skip(call, contents) >= 0;
+    }
+
+    if (!property_ok || sd_bus_message_exit_container(call) < 0 ||
+        sd_bus_message_exit_container(call) < 0)
+      return false;
+  }
+  return result >= 0 && sd_bus_message_exit_container(call) >= 0 &&
+         found_timeout && found_sigkill;
+}
+
 pid_t spawn_command(const std::string &executable,
                     const std::vector<std::string> &arguments) {
   if (executable.empty() || arguments.empty())
@@ -269,9 +317,14 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   std::string readiness_executable;
   std::vector<std::string> readiness_arguments;
   if (!unmount) {
+    uint64_t startup_timeout_usec = 0;
+    int send_sigkill = 0;
     if (!read_exec_command(call, "ExecStart", &executable, &arguments) ||
         !read_exec_command(call, "ExecStartPost", &readiness_executable,
                            &readiness_arguments) ||
+        !read_mount_start_policy(call, &startup_timeout_usec,
+                                 &send_sigkill) ||
+        startup_timeout_usec != 20U * 1000000U || send_sigkill == 0 ||
         readiness_executable != "/usr/bin/test" ||
         readiness_arguments.size() != 3U ||
         readiness_arguments[0] != "/usr/bin/test" ||
