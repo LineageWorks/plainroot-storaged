@@ -772,6 +772,30 @@ bool run_service_test(const char *executable) {
   CHECK(get_mounts(client_bus.bus, &mounts));
   CHECK(mounts.empty());
 
+  std::string lost_connect_id;
+  CHECK(connect_sftp(client_bus.bus, &lost_connect_id));
+  Operation lost_operation;
+  CHECK(get_operation(client_bus.bus, lost_connect_id, &lost_operation));
+  CHECK(lost_operation.state == PLAINROOT_STORAGE_NETWORK_OPERATION_CONNECTING);
+  CHECK(write_mountinfo(mountinfo_path, lost_operation.mount_path));
+  CHECK(wait_for_operation(
+      client_bus.bus, lost_connect_id,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_SUCCEEDED,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, &lost_operation));
+  CHECK(get_mounts(client_bus.bus, &mounts));
+  CHECK(mounts.size() == 1U && mounts[0].id == lost_operation.mount_id);
+
+  CHECK(write_mountinfo(mountinfo_path, {}));
+  const auto loss_deadline = std::chrono::steady_clock::now() +
+                             std::chrono::seconds(3);
+  do {
+    CHECK(get_mounts(client_bus.bus, &mounts));
+    if (mounts.empty()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  } while (std::chrono::steady_clock::now() < loss_deadline);
+  CHECK(mounts.empty());
+  CHECK(!std::filesystem::exists(lost_operation.mount_path));
+
   std::string cancelled_connect_id;
   CHECK(connect_sftp(client_bus.bus, &cancelled_connect_id));
   CHECK(get_operation(client_bus.bus, cancelled_connect_id, &operation));
