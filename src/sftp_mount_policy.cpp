@@ -98,8 +98,10 @@ SftpMountPlanError make_sftp_mount_plan(const SftpEndpoint &endpoint,
                                        uint32_t caller_uid,
                                        std::string_view runtime_directory,
                                        std::string_view mount_id,
-                                       SftpMountPlan *output) {
-  if (output == nullptr || caller_uid == 0U || endpoint.port == 0U ||
+                                       SftpMountPlan *output,
+                                       bool allow_root_for_test) {
+  if (output == nullptr || (caller_uid == 0U && !allow_root_for_test) ||
+      endpoint.port == 0U ||
       !valid_host(endpoint.host) || !valid_username(endpoint.username) ||
       !valid_remote_path(endpoint.remote_path) ||
       endpoint.remote_path.find('\0') != std::string::npos)

@@ -122,12 +122,28 @@ operation that stays active without producing a mount. After the local SSHD
 was enabled, batch key-based SSH to `localhost` succeeded and a known-host
 `ConnectSftp` request reached FUSE setup. `fusermount3` then returned
 `Operation not permitted`; the operation resolved in about 162 ms and left no
-mount or mountpoint. A separate direct SSHFS check mounted `localhost:/etc`
-read-only in a disposable user and mount namespace and read `os-release`
-successfully before clean unmount. This confirms SSHFS and FUSE can work in
-this host when the service and mount share that namespace; the real networkd
-transient-unit path, agent-backed authentication, connection loss, and logout
-cleanup still need acceptance.
+mount or mountpoint. The opt-in `tests/run_network_live_sshfs_test.sh` now
+exercises the real Networkd D-Bus service and a real read-only SSHFS mount in a
+disposable user and mount namespace. It reads `/etc/os-release` through the
+mount and disconnects it successfully. This check uses a fake user-systemd
+manager to launch the exact transient `ExecStart` and unmount commands, so it
+validates the daemon, SSHFS/FUSE data path, and normal unmount but not systemd's
+real transient-unit lifecycle. Agent-backed authentication, connection loss,
+and logout cleanup still need acceptance.
+
+Run the opt-in real-SSHFS integration check with:
+
+```sh
+bash tests/run_network_live_sshfs_test.sh \
+  ../build/plainroot-storaged/plainroot-network-service-dbus-tests
+```
+
+It requires passwordless strict-host-key SSH to `localhost`, `sshfs`,
+`fusermount3`, and permission to create a user/mount namespace. It does not
+modify host service configuration or touch block devices. The test-only root
+override is enabled only in the test binary, inside the root-mapped namespace.
+The fake user-systemd manager executes the real daemon's transient-unit
+commands; a live `systemd --user` mount remains a separate acceptance gate.
 The network service has no GIO or GLib dependency.
 
 ## Build

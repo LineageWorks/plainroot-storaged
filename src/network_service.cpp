@@ -144,6 +144,7 @@ struct plainroot_network_service_impl {
   std::string runtime_directory;
   std::string sshfs_path;
   std::string fusermount_path;
+  bool allow_root_for_test = false;
   std::string mountinfo_path = "/proc/self/mountinfo";
   uint64_t revision = 1;
   std::unordered_map<std::string, std::unique_ptr<Operation>> operations;
@@ -546,7 +547,7 @@ int append_connect_unit_request(sd_bus_message *message,
   SftpMountPlan plan;
   const auto plan_error = make_sftp_mount_plan(
       endpoint, static_cast<uint32_t>(impl.uid), impl.runtime_directory,
-      operation.mount_id, &plan);
+      operation.mount_id, &plan, impl.allow_root_for_test);
   if (plan_error != SftpMountPlanError::none)
     return -EINVAL;
   operation.mount_path = plan.target;
@@ -1126,7 +1127,8 @@ int method_connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
     SftpMountPlan plan;
     const auto plan_error = make_sftp_mount_plan(
         endpoint, static_cast<uint32_t>(service->impl->uid),
-        service->impl->runtime_directory, operation->mount_id, &plan);
+        service->impl->runtime_directory, operation->mount_id, &plan,
+        service->impl->allow_root_for_test);
     if (plan_error != SftpMountPlanError::none) {
       discard_operation(service, operation->id);
       return return_network_error(call, "InvalidRequest",
@@ -1147,7 +1149,8 @@ int method_connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
     const auto mountpoint_error = create_sftp_mountpoint(
         static_cast<uint32_t>(service->impl->uid),
         service->impl->runtime_directory, operation->mount_id,
-        &operation->pending_mountpoint);
+        &operation->pending_mountpoint, nullptr,
+        service->impl->allow_root_for_test);
     if (mountpoint_error != SftpMountpointError::none) {
       discard_operation(service, operation->id);
       return return_network_error(call, "MountpointUnavailable",
@@ -1397,7 +1400,8 @@ int reconcile_existing_mounts(plainroot_network_service *service) {
   auto &impl = *service->impl;
   std::vector<SftpMountpoint> mountpoints;
   const auto list_result = list_sftp_mountpoints(
-      static_cast<uint32_t>(impl.uid), impl.runtime_directory, &mountpoints);
+      static_cast<uint32_t>(impl.uid), impl.runtime_directory, &mountpoints,
+      nullptr, impl.allow_root_for_test);
   if (list_result != SftpMountpointError::none)
     return -EACCES;
 
@@ -1439,7 +1443,14 @@ int start_network_service(plainroot_network_service *service,
       service->systemd_bus != nullptr)
     return -EALREADY;
   const uid_t uid = geteuid();
-  if (uid == 0U)
+  bool allow_root_for_test = false;
+#ifdef PLAINROOT_NETWORK_TESTING
+  const char *test_root_override =
+      std::getenv("PLAINROOT_NETWORK_TEST_ALLOW_ROOT");
+  allow_root_for_test = uid == 0U && test_root_override != nullptr &&
+                        std::strcmp(test_root_override, "1") == 0;
+#endif
+  if (uid == 0U && !allow_root_for_test)
     return -EPERM;
   if (runtime_directory[0] != '/' || mountinfo_path[0] != '/' ||
       (sshfs_path[0] != '\0' && sshfs_path[0] != '/') ||
@@ -1454,6 +1465,7 @@ int start_network_service(plainroot_network_service *service,
     impl->runtime_directory = runtime_directory;
     impl->sshfs_path = sshfs_path;
     impl->fusermount_path = fusermount_path;
+    impl->allow_root_for_test = allow_root_for_test;
     impl->mountinfo_path = mountinfo_path;
   } catch (...) {
     delete impl;

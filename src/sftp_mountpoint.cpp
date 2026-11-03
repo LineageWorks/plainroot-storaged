@@ -177,12 +177,14 @@ SftpMountpoint &SftpMountpoint::operator=(SftpMountpoint &&other) noexcept {
 
 SftpMountpointError create_sftp_mountpoint(
     uint32_t caller_uid, std::string_view runtime_directory,
-    std::string_view mount_id, SftpMountpoint *output, int *native_error) {
+    std::string_view mount_id, SftpMountpoint *output, int *native_error,
+    bool allow_root_for_test) {
   if (native_error != nullptr)
     *native_error = 0;
   if (output == nullptr || output->directory_fd >= 0 ||
       output->parent_fd >= 0 || !output->path.empty() || !output->id.empty() ||
-      caller_uid == 0U || !valid_mount_id(mount_id))
+      (caller_uid == 0U && !allow_root_for_test) ||
+      !valid_mount_id(mount_id))
     return SftpMountpointError::invalid_argument;
 
   errno = 0;
@@ -250,10 +252,12 @@ SftpMountpointError create_sftp_mountpoint(
 
 SftpMountpointError list_sftp_mountpoints(
     uint32_t caller_uid, std::string_view runtime_directory,
-    std::vector<SftpMountpoint> *output, int *native_error) {
+    std::vector<SftpMountpoint> *output, int *native_error,
+    bool allow_root_for_test) {
   if (native_error != nullptr)
     *native_error = 0;
-  if (output == nullptr || !output->empty() || caller_uid == 0U)
+  if (output == nullptr || !output->empty() ||
+      (caller_uid == 0U && !allow_root_for_test))
     return SftpMountpointError::invalid_argument;
 
   UniqueFd runtime_fd;

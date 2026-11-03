@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -74,6 +75,10 @@ struct FakeSystemd {
   std::vector<std::string> stopped_units;
   std::unordered_map<std::string, std::string> unit_states;
   std::string failure;
+  bool real_sshfs = false;
+  std::string real_mount_path;
+  std::string real_fusermount_path;
+  pid_t sshfs_pid = -1;
 };
 
 struct Operation {
@@ -106,6 +111,131 @@ void emit_job_removed(FakeSystemd &systemd, uint32_t job_id,
   }
 }
 
+bool mountinfo_contains(std::string_view target) {
+  std::ifstream input("/proc/self/mountinfo");
+  std::string line;
+  while (std::getline(input, line)) {
+    std::istringstream fields(line);
+    std::string field;
+    bool complete = true;
+    for (unsigned int index = 0; index < 5U; ++index) {
+      if (!(fields >> field)) {
+        complete = false;
+        break;
+      }
+    }
+    if (!complete) continue;
+    if (field == target)
+      return true;
+  }
+  return false;
+}
+
+bool wait_for_mountinfo(std::string_view target, bool mounted,
+                        std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  do {
+    if (mountinfo_contains(target) == mounted)
+      return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return mountinfo_contains(target) == mounted;
+}
+
+bool read_exec_start(sd_bus_message *call, std::string *executable,
+                     std::vector<std::string> *arguments) {
+  if (executable == nullptr || arguments == nullptr ||
+      sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY, "(sv)") <= 0)
+    return false;
+  bool found = false;
+  int result = 0;
+  while ((result = sd_bus_message_enter_container(
+              call, SD_BUS_TYPE_STRUCT, "sv")) > 0) {
+    const char *key = nullptr;
+    char type = 0;
+    const char *contents = nullptr;
+    if (sd_bus_message_read(call, "s", &key) <= 0 || key == nullptr ||
+        sd_bus_message_peek_type(call, &type, &contents) <= 0 ||
+        type != SD_BUS_TYPE_VARIANT || contents == nullptr ||
+        sd_bus_message_enter_container(call, SD_BUS_TYPE_VARIANT,
+                                       contents) <= 0)
+      return false;
+    if (std::strcmp(key, "ExecStart") == 0) {
+      if (std::strcmp(contents, "a(sasb)") != 0 ||
+          sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY,
+                                         "(sasb)") <= 0 ||
+          sd_bus_message_enter_container(call, SD_BUS_TYPE_STRUCT,
+                                         "sasb") <= 0)
+        return false;
+      const char *path = nullptr;
+      int ignored = 0;
+      if (sd_bus_message_read(call, "s", &path) <= 0 || path == nullptr ||
+          sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY, "s") <= 0)
+        return false;
+      executable->assign(path);
+      arguments->clear();
+      for (;;) {
+        const char *argument = nullptr;
+        const int read_result = sd_bus_message_read(call, "s", &argument);
+        if (read_result == 0)
+          break;
+        if (read_result < 0 || argument == nullptr)
+          return false;
+        arguments->emplace_back(argument);
+      }
+      if (sd_bus_message_exit_container(call) < 0 ||
+          sd_bus_message_read(call, "b", &ignored) <= 0 ||
+          sd_bus_message_exit_container(call) < 0 ||
+          sd_bus_message_exit_container(call) < 0)
+        return false;
+      found = true;
+    } else if (sd_bus_message_skip(call, contents) < 0) {
+      return false;
+    }
+    if (sd_bus_message_exit_container(call) < 0 ||
+        sd_bus_message_exit_container(call) < 0)
+      return false;
+    if (found)
+      break;
+  }
+  return result >= 0 && found;
+}
+
+pid_t spawn_command(const std::string &executable,
+                    const std::vector<std::string> &arguments) {
+  if (executable.empty() || arguments.empty())
+    return -1;
+  std::vector<char *> argv;
+  argv.reserve(arguments.size() + 1U);
+  for (const std::string &argument : arguments)
+    argv.push_back(const_cast<char *>(argument.c_str()));
+  argv.push_back(nullptr);
+  const pid_t child = fork();
+  if (child < 0)
+    return -1;
+  if (child == 0) {
+    execv(executable.c_str(), argv.data());
+    _exit(127);
+  }
+  return child;
+}
+
+bool wait_for_exit(pid_t child, std::chrono::milliseconds timeout) {
+  if (child <= 0)
+    return false;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  int status = 0;
+  do {
+    const pid_t result = waitpid(child, &status, WNOHANG);
+    if (result == child)
+      return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (result < 0 && errno != EINTR)
+      return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return false;
+}
+
 int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   auto &systemd = *static_cast<FakeSystemd *>(userdata);
   const char *unit_name = nullptr;
@@ -115,6 +245,18 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     return sd_bus_reply_method_errorf(
         call, "org.freedesktop.systemd1.InvalidArgs", "missing unit or mode");
   (void)mode;
+  const bool unmount =
+      std::string_view(unit_name).starts_with("plainroot-sftp-unmount-");
+  std::string executable;
+  std::vector<std::string> arguments;
+  if (systemd.real_sshfs &&
+      !read_exec_start(call, &executable, &arguments)) {
+    std::lock_guard lock(systemd.mutex);
+    systemd.failure = "could not read transient ExecStart command";
+    return sd_bus_reply_method_errorf(
+        call, "org.freedesktop.systemd1.InvalidArgs",
+        "missing transient ExecStart");
+  }
 
   uint32_t job_id = 0;
   char *raw_unit_path = nullptr;
@@ -129,8 +271,6 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     ++systemd.start_calls;
     systemd.started_units.emplace_back(unit_name);
     job_id = systemd.next_job_id++;
-    const bool unmount =
-        std::string_view(unit_name).starts_with("plainroot-sftp-unmount-");
     std::string active_state = "active";
     if (!unmount)
       active_state = std::exchange(systemd.next_connect_state,
@@ -140,9 +280,68 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   const std::string job_path =
       "/org/freedesktop/systemd1/job/" + std::to_string(job_id);
   std::string result = "done";
-  const bool unmount =
-      std::string_view(unit_name).starts_with("plainroot-sftp-unmount-");
-  if (unmount) {
+  if (systemd.real_sshfs) {
+    if (arguments.empty()) {
+      result = "failed";
+      std::lock_guard lock(systemd.mutex);
+      systemd.failure = "transient ExecStart has no arguments";
+    } else if (!unmount) {
+      const std::string target = arguments.back();
+      const pid_t child = spawn_command(executable, arguments);
+      if (child <= 0 ||
+          !wait_for_mountinfo(target, true, std::chrono::seconds(10))) {
+        if (child > 0) {
+          (void)kill(child, SIGTERM);
+          int status = 0;
+          (void)waitpid(child, &status, 0);
+        }
+        result = "failed";
+        std::lock_guard lock(systemd.mutex);
+        systemd.failure = "real SSHFS command did not create its mount";
+        systemd.unit_states.insert_or_assign(unit_path, "failed");
+      } else if (!write_mountinfo(systemd.mountinfo_path, target)) {
+        (void)kill(child, SIGTERM);
+        int status = 0;
+        (void)waitpid(child, &status, 0);
+        result = "failed";
+        std::lock_guard lock(systemd.mutex);
+        systemd.failure = "could not publish real SSHFS mount fixture";
+        systemd.unit_states.insert_or_assign(unit_path, "failed");
+      } else {
+        std::lock_guard lock(systemd.mutex);
+        systemd.real_mount_path = target;
+        systemd.sshfs_pid = child;
+        systemd.unit_states.insert_or_assign(unit_path, "active");
+      }
+    } else {
+      const std::string target = arguments.back();
+      const pid_t child = spawn_command(executable, arguments);
+      const bool command_succeeded =
+          child > 0 && wait_for_exit(child, std::chrono::seconds(10));
+      const bool mount_gone =
+          command_succeeded &&
+          wait_for_mountinfo(target, false, std::chrono::seconds(10));
+      if (!command_succeeded || !mount_gone ||
+          !write_mountinfo(systemd.mountinfo_path, {})) {
+        result = "failed";
+        std::lock_guard lock(systemd.mutex);
+        systemd.failure = "real SSHFS unmount command did not clear mount";
+      } else {
+        pid_t sshfs_pid = -1;
+        {
+          std::lock_guard lock(systemd.mutex);
+          sshfs_pid = std::exchange(systemd.sshfs_pid, -1);
+          systemd.real_mount_path.clear();
+        }
+        if (sshfs_pid > 0 &&
+            !wait_for_exit(sshfs_pid, std::chrono::seconds(5))) {
+          result = "failed";
+          std::lock_guard lock(systemd.mutex);
+          systemd.failure = "SSHFS did not exit after normal unmount";
+        }
+      }
+    }
+  } else if (unmount) {
     bool clear_mount = false;
     {
       std::lock_guard lock(systemd.mutex);
@@ -243,6 +442,30 @@ bool start_fake_systemd(FakeSystemd &systemd,
 }
 
 void stop_fake_systemd(FakeSystemd &systemd) {
+  pid_t sshfs_pid = -1;
+  std::string mount_path;
+  {
+    std::lock_guard lock(systemd.mutex);
+    sshfs_pid = std::exchange(systemd.sshfs_pid, -1);
+    mount_path = systemd.real_mount_path;
+    systemd.real_mount_path.clear();
+  }
+  if (sshfs_pid > 0) {
+    if (!mount_path.empty()) {
+      const pid_t unmount_pid = spawn_command(
+          systemd.real_fusermount_path,
+          {systemd.real_fusermount_path, "-u", mount_path});
+      if (unmount_pid > 0)
+        (void)wait_for_exit(unmount_pid, std::chrono::seconds(10));
+    }
+    if (!wait_for_exit(sshfs_pid, std::chrono::seconds(5))) {
+      (void)kill(sshfs_pid, SIGTERM);
+      int status = 0;
+      (void)waitpid(sshfs_pid, &status, 0);
+    }
+    if (systemd.real_sshfs)
+      (void)write_mountinfo(systemd.mountinfo_path, {});
+  }
   systemd.stopping.store(true);
   if (systemd.worker.joinable()) systemd.worker.join();
   systemd.unit_fallback_slot = sd_bus_slot_unref(systemd.unit_fallback_slot);
@@ -254,13 +477,15 @@ FakeSystemd::~FakeSystemd() { stop_fake_systemd(*this); }
 
 bool start_service_process(const char *executable,
                            const std::string &runtime_directory,
-                           const std::string &mountinfo_path, pid_t *output) {
+                           const std::string &mountinfo_path, pid_t *output,
+                           const char *sshfs_path = kSshfsPath,
+                           const char *fusermount_path = kFusermountPath) {
   if (output == nullptr) return false;
   const pid_t child = fork();
   if (child < 0) return false;
   if (child == 0) {
     execl(executable, executable, "--service", runtime_directory.c_str(),
-          kSshfsPath, kFusermountPath, mountinfo_path.c_str(), nullptr);
+          sshfs_path, fusermount_path, mountinfo_path.c_str(), nullptr);
     _exit(127);
   }
   *output = child;
@@ -318,19 +543,27 @@ bool wait_for_service(sd_bus *bus) {
                         std::chrono::seconds(4);
   while (std::chrono::steady_clock::now() < deadline) {
     sd_bus_message *reply = nullptr;
-    const int result = call_method(bus, "GetMounts", "", &reply);
+    const int result = sd_bus_call_method(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "NameHasOwner", nullptr, &reply, "s",
+        kNetworkName);
+    int owned = 0;
+    const bool has_owner = result >= 0 &&
+                           sd_bus_message_read(reply, "b", &owned) > 0 &&
+                           owned != 0;
     sd_bus_message_unref(reply);
-    if (result >= 0) return true;
+    if (has_owner) return true;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   return false;
 }
 
-bool connect_sftp(sd_bus *bus, std::string *operation_id) {
+bool connect_sftp(sd_bus *bus, std::string *operation_id,
+                  const char *host = "files.example",
+                  const char *username = "alex", const char *remote = "/docs") {
   sd_bus_message *reply = nullptr;
   const int result = call_method(bus, "ConnectSftp", "ssqs", &reply,
-                                 "files.example", "alex", uint16_t{22},
-                                 "/docs");
+                                 host, username, uint16_t{22}, remote);
   if (result < 0) {
     sd_bus_message_unref(reply);
     return false;
@@ -368,9 +601,10 @@ bool get_operation(sd_bus *bus, const std::string &id, Operation *output) {
 
 bool wait_for_operation(sd_bus *bus, const std::string &id,
                         uint32_t expected_state, uint32_t expected_error,
-                        Operation *output) {
+                        Operation *output,
+                        std::chrono::seconds timeout = std::chrono::seconds(4)) {
   const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::seconds(4);
+                        timeout;
   while (std::chrono::steady_clock::now() < deadline) {
     Operation operation;
     if (get_operation(bus, id, &operation)) {
@@ -583,6 +817,87 @@ bool run_service_test(const char *executable) {
   return true;
 }
 
+bool run_real_sshfs_service_test(const char *executable,
+                                const char *sshfs_wrapper,
+                                const char *fusermount_path,
+                                const char *username) {
+  if (sshfs_wrapper == nullptr || sshfs_wrapper[0] != '/' ||
+      fusermount_path == nullptr || fusermount_path[0] != '/' ||
+      username == nullptr || username[0] == '\0')
+    return false;
+  char runtime_template[] = "/tmp/plainroot-network-live-test-XXXXXX";
+  char *runtime_name = mkdtemp(runtime_template);
+  CHECK(runtime_name != nullptr);
+  const std::string runtime_directory(runtime_name);
+  const std::string mountinfo_path = runtime_directory + "/mountinfo";
+  struct RuntimeCleanup {
+    const std::string &path;
+    ~RuntimeCleanup() { std::filesystem::remove_all(path); }
+  } runtime_cleanup{runtime_directory};
+  CHECK(chmod(runtime_directory.c_str(), 0700) == 0);
+  CHECK(write_mountinfo(mountinfo_path, {}));
+
+  FakeSystemd systemd;
+  systemd.real_sshfs = true;
+  systemd.real_fusermount_path = fusermount_path;
+  CHECK(start_fake_systemd(systemd, mountinfo_path));
+
+  BusOwner client_bus;
+  CHECK(sd_bus_open_user(&client_bus.bus) >= 0);
+  ServiceProcess service_process;
+  CHECK(start_service_process(executable, runtime_directory, mountinfo_path,
+                              &service_process.pid, sshfs_wrapper,
+                              fusermount_path));
+  CHECK(wait_for_service(client_bus.bus));
+
+  std::string connect_id;
+  CHECK(connect_sftp(client_bus.bus, &connect_id, "localhost", username,
+                     "/etc"));
+  Operation operation;
+  CHECK(wait_for_operation(
+      client_bus.bus, connect_id,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_SUCCEEDED,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, &operation,
+      std::chrono::seconds(25)));
+  CHECK(!operation.mount_id.empty() && !operation.mount_path.empty());
+
+  std::vector<NetworkMount> mounts;
+  CHECK(get_mounts(client_bus.bus, &mounts));
+  CHECK(mounts.size() == 1U && mounts[0].id == operation.mount_id &&
+        mounts[0].path == operation.mount_path &&
+        mounts[0].host == "localhost" && mounts[0].username == username &&
+        mounts[0].remote_path == "/etc");
+  {
+    std::ifstream os_release(operation.mount_path + "/os-release");
+    const std::string contents((std::istreambuf_iterator<char>(os_release)),
+                               std::istreambuf_iterator<char>());
+    CHECK(os_release.good() || os_release.eof());
+    CHECK(contents.find("NAME=") != std::string::npos);
+  }
+
+  std::string disconnect_id;
+  CHECK(request_disconnect(client_bus.bus, operation.mount_id, &disconnect_id));
+  CHECK(wait_for_operation(
+      client_bus.bus, disconnect_id,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_SUCCEEDED,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, nullptr,
+      std::chrono::seconds(15)));
+  CHECK(get_mounts(client_bus.bus, &mounts));
+  CHECK(mounts.empty());
+  CHECK(!mountinfo_contains(operation.mount_path));
+  CHECK(service_process.stop());
+  {
+    std::lock_guard lock(systemd.mutex);
+    CHECK(systemd.failure.empty());
+    CHECK(systemd.start_calls == 2U && systemd.stop_calls == 1U);
+  }
+  std::fprintf(stderr,
+               "PASS: Networkd connected, read /etc/os-release through SSHFS, "
+               "and disconnected (transient unit commands exercised by fake "
+               "systemd)\n");
+  return true;
+}
+
 int run_service_child(int argc, char **argv) {
   if (argc != 6) return 2;
   plainroot_network_service service{};
@@ -602,6 +917,10 @@ int run_service_child(int argc, char **argv) {
 int main(int argc, char **argv) {
   if (argc >= 2 && std::strcmp(argv[1], "--service") == 0)
     return run_service_child(argc, argv);
+  if (argc == 5 && std::strcmp(argv[1], "--real-sshfs") == 0)
+    return run_real_sshfs_service_test(argv[0], argv[2], argv[3], argv[4])
+               ? 0
+               : 1;
   if (argc != 1) return 2;
   if (geteuid() == 0U) {
     std::fprintf(stderr,

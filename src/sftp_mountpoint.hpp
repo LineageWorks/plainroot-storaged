@@ -37,19 +37,22 @@ struct SftpMountpoint {
 
 /* Opens the caller-owned 0700 XDG_RUNTIME_DIR without following symlinks,
  * then creates or verifies private Plainroot/network directories and a new
- * 0700 mountpoint. The output must be empty on entry. */
+ * 0700 mountpoint. The output must be empty on entry. The root exception is
+ * only for the isolated namespace integration test. */
 SftpMountpointError create_sftp_mountpoint(
     uint32_t caller_uid, std::string_view runtime_directory,
     std::string_view mount_id, SftpMountpoint *output,
-    int *native_error = nullptr);
+    int *native_error = nullptr, bool allow_root_for_test = false);
 
 /* Reopens existing Plainroot network mount-point directories without creating
  * anything. This supports reconciling user-systemd SSHFS units after the
  * network service restarts. Unrecognized entries are ignored; an unsafe
- * Plainroot directory fails closed. */
+ * Plainroot directory fails closed. The root exception is only for the
+ * isolated namespace integration test. */
 SftpMountpointError list_sftp_mountpoints(
     uint32_t caller_uid, std::string_view runtime_directory,
-    std::vector<SftpMountpoint> *output, int *native_error = nullptr);
+    std::vector<SftpMountpoint> *output, int *native_error = nullptr,
+    bool allow_root_for_test = false);
 
 /* Removes only this mountpoint directory via its retained parent descriptor.
  * The caller must unmount first. On failure the descriptors remain available
