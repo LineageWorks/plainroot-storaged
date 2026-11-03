@@ -134,14 +134,17 @@ manager to launch the exact transient `ExecStart` and unmount commands, so it
 validates the daemon, SSHFS/FUSE data path, and normal unmount but not the live
 manager.
 
-The live user's `systemd --user` manager has since run the production
-`plainroot-networkd` and a real per-mount transient SSHFS unit. The unit started
-and then exited with status 1; Networkd returned
-`failed/connection_failed`. `GetMounts` was empty, the private mountpoint was
-removed, and systemd collected the transient unit. The manager journal does
-not distinguish SSH authentication failure from FUSE setup failure in this
-attempt. This accepts the real failure/reconciliation path; a successful
-real-systemd mount and normal unmount still need acceptance.
+The live user's `systemd --user` manager first exercised the production
+Networkd failure path: the SSHFS unit exited, Networkd reported failure,
+`GetMounts` stayed empty, and the mountpoint and transient unit were cleaned.
+The host's `/usr/bin/fusermount3` was mode `0755`, so FUSE mounting was denied.
+With the helper temporarily set to root-owned mode `4755`, real-systemd
+acceptance then mounted `localhost:/etc`, read `/etc/os-release`, and unmounted
+normally. A second live run restarted Networkd while the share remained active;
+a fresh instance recovered, read, and disconnected that share. Its remote root
+used ordinary `0755` permissions. The helper was restored to `0755` after the
+tests, so future host-context SSHFS mounts still depend on the system's FUSE
+helper being configured with mount-capable permissions.
 
 Run the opt-in real-SSHFS integration check with:
 
@@ -155,8 +158,9 @@ It requires passwordless strict-host-key SSH to `localhost`, `sshfs`,
 modify host service configuration or touch block devices. The test-only root
 override is enabled only in the test binary, inside the root-mapped namespace.
 The fake user-systemd manager executes the real daemon's transient-unit
-commands; a live `systemd --user` mount remains a separate acceptance gate.
-The network service has no GIO or GLib dependency.
+commands. A separate live `systemd --user` check has now mounted, read, and
+normally unmounted SSHFS, including recovery across a Networkd restart. The
+network service has no GIO or GLib dependency.
 
 ## Build
 
