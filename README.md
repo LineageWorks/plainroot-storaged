@@ -19,12 +19,15 @@ executable in this repository; it owns the first SFTP/SSHFS provider. Its
 service contract and typed client are implemented and compile. Isolated D-Bus
 tests exercise the daemon against a fake user-systemd manager and synthetic
 mountinfo. Host runtime acceptance has verified systemd-mediated activation and
-fail-closed rejection of an unknown SSH host key. A direct read-only SSHFS
-mount and file read succeeded inside a disposable unprivileged user and mount
-namespace, but the real transient user-systemd success lifecycle has not yet
-been accepted end to end. Host-level FUSE setup is denied outside the
-disposable namespace. Eject, probing, and destructive filesystem operations
-remain outside these service milestones.
+fail-closed rejection of an unknown SSH host key. On 2026-11-03, a live
+transient user-systemd unit mounted `localhost:/etc`, read a file, and
+unmounted successfully while `/usr/bin/fusermount3` was temporarily set to
+root-owned mode `4755`. A second check stopped Networkd with the mount active,
+started a new instance, read the recovered mount, and disconnected it. The
+helper was restored to mode `0755`; this host still needs an explicit
+persistent FUSE permission configuration before future host-context SSHFS
+mounts. Eject, probing, and destructive filesystem operations remain outside
+these service milestones.
 
 ## D-Bus contract
 
