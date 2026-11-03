@@ -133,13 +133,13 @@ validates the daemon, SSHFS/FUSE data path, and normal unmount but not the live
 manager.
 
 The live user's `systemd --user` manager has since run the production
-`plainroot-networkd` and a real per-mount transient SSHFS unit. SSHFS connected
-to the known host, the unit started and then exited with status 1 because the
-host session cannot mount FUSE, and Networkd returned
+`plainroot-networkd` and a real per-mount transient SSHFS unit. The unit started
+and then exited with status 1; Networkd returned
 `failed/connection_failed`. `GetMounts` was empty, the private mountpoint was
-removed, and systemd collected the transient unit. This accepts the real
-failure/reconciliation path; a successful real-systemd mount and normal
-unmount still need acceptance.
+removed, and systemd collected the transient unit. The manager journal does
+not distinguish SSH authentication failure from FUSE setup failure in this
+attempt. This accepts the real failure/reconciliation path; a successful
+real-systemd mount and normal unmount still need acceptance.
 
 Run the opt-in real-SSHFS integration check with:
 
