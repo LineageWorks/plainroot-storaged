@@ -18,9 +18,11 @@ user-systemd manager and synthetic mountinfo. Host runtime acceptance has
 verified systemd-mediated activation and fail-closed rejection of an unknown
 SSH host key. A direct read-only SSHFS mount and file read succeeded inside a
 disposable unprivileged user and mount namespace, but the `plainroot-networkd`
-transient user-systemd mount lifecycle has not yet been accepted end to end.
-The host-level FUSE mount is denied outside that namespace. Eject, probing, and
-destructive filesystem operations remain outside these service milestones.
+transient user-systemd success lifecycle has not yet been accepted end to end.
+The real user manager has exercised the unit-start/failure/reconciliation path;
+host-level FUSE setup is denied outside the disposable namespace. Eject,
+probing, and destructive filesystem operations remain outside these service
+milestones.
 
 ## D-Bus contract
 
@@ -127,9 +129,17 @@ exercises the real Networkd D-Bus service and a real read-only SSHFS mount in a
 disposable user and mount namespace. It reads `/etc/os-release` through the
 mount and disconnects it successfully. This check uses a fake user-systemd
 manager to launch the exact transient `ExecStart` and unmount commands, so it
-validates the daemon, SSHFS/FUSE data path, and normal unmount but not systemd's
-real transient-unit lifecycle. Agent-backed authentication, connection loss,
-and logout cleanup still need acceptance.
+validates the daemon, SSHFS/FUSE data path, and normal unmount but not the live
+manager.
+
+The live user's `systemd --user` manager has since run the production
+`plainroot-networkd` and a real per-mount transient SSHFS unit. SSHFS connected
+to the known host, the unit started and then exited with status 1 because the
+host session cannot mount FUSE, and Networkd returned
+`failed/connection_failed`. `GetMounts` was empty, the private mountpoint was
+removed, and systemd collected the transient unit. This accepts the real
+failure/reconciliation path; a successful real-systemd mount and normal
+unmount still need acceptance.
 
 Run the opt-in real-SSHFS integration check with:
 

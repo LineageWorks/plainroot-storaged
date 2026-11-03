@@ -35,7 +35,7 @@ exec "$sshfs_binary" -o 'ssh_command=/usr/bin/ssh -F /dev/null -i $ssh_home/.ssh
 EOF
 chmod 700 "$sshfs_wrapper"
 
-exec unshare --user --map-root-user --mount --fork \
+unshare --user --map-root-user --mount --fork \
   bash -c 'export XDG_RUNTIME_DIR="$1" PLAINROOT_NETWORK_TEST_ALLOW_ROOT=1; exec dbus-run-session -- "$2" --real-sshfs "$3" "$4" "$5"' \
   plainroot-network-live-test "$runtime_directory" "$test_binary" "$sshfs_wrapper" \
   "$fusermount_binary" "$ssh_username"
