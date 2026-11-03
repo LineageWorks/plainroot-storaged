@@ -12,9 +12,15 @@ The local mount lifecycle passed disposable live-systemd acceptance on
 VFAT volume mounted read/write, the logged-in user created/read/deleted a
 disposable test file, and the service normally unmounted it. Temporary
 D-Bus/Polkit descriptors and the systemd unit were removed; the USB was left
-unmounted. The private integration harness continues to cover additional
-operation cases through fake systemd and catalog endpoints, not a real
-block-device mount. `plainroot-networkd` is a separate unprivileged user-session
+unmounted. On 2026-11-04, live busy-unmount returned the CLI's typed busy error
+while retaining the mount; after releasing the holder process, normal unmount
+succeeded. Live Storaged restart recovery also passed: the mount remained
+available while the daemon stopped, a new instance rediscovered it, read a
+probe file, and normally unmounted it. Temporary registrations were removed,
+the probe file was deleted, and the USB was left unmounted. The private
+integration harness continues to cover additional operation cases through fake
+systemd and catalog endpoints, not a real block-device mount.
+`plainroot-networkd` is a separate unprivileged user-session
 executable in this repository; it owns the first SFTP/SSHFS provider. Its
 service contract and typed client are implemented and compile. Isolated D-Bus
 tests exercise the daemon against a fake user-systemd manager and synthetic
