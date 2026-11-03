@@ -68,6 +68,7 @@ struct FakeSystemd {
   std::string next_unmount_result = "done";
   bool clear_mount_on_next_unmount = false;
   std::string next_connect_state = "active";
+  std::string expected_ssh_auth_socket;
   uint32_t next_job_id = 1;
   unsigned int start_calls = 0;
   unsigned int stop_calls = 0;
@@ -87,6 +88,19 @@ struct Operation {
   uint32_t error = 0;
   std::string mount_id;
   std::string mount_path;
+};
+
+struct EnvironmentRestore {
+  std::string name;
+  std::string previous_value;
+  bool was_set = false;
+
+  ~EnvironmentRestore() {
+    if (was_set)
+      (void)setenv(name.c_str(), previous_value.c_str(), 1);
+    else
+      (void)unsetenv(name.c_str());
+  }
 };
 
 bool write_mountinfo(const std::string &path, std::string_view mount_path) {
@@ -209,6 +223,60 @@ bool read_exec_command(sd_bus_message *call, const char *property_name,
   return result >= 0 && found;
 }
 
+bool read_string_array_property(sd_bus_message *call, const char *property_name,
+                                std::vector<std::string> *values,
+                                bool *found) {
+  if (call == nullptr || property_name == nullptr || values == nullptr ||
+      found == nullptr || sd_bus_message_rewind(call, 1) < 0)
+    return false;
+  *found = false;
+  values->clear();
+  const char *unit_name = nullptr;
+  const char *mode = nullptr;
+  if (sd_bus_message_read(call, "ss", &unit_name, &mode) <= 0 ||
+      unit_name == nullptr || mode == nullptr ||
+      sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY, "(sv)") <= 0)
+    return false;
+  int result = 0;
+  while ((result = sd_bus_message_enter_container(
+              call, SD_BUS_TYPE_STRUCT, "sv")) > 0) {
+    const char *key = nullptr;
+    char type = 0;
+    const char *contents = nullptr;
+    if (sd_bus_message_read(call, "s", &key) <= 0 || key == nullptr ||
+        sd_bus_message_peek_type(call, &type, &contents) <= 0 ||
+        type != SD_BUS_TYPE_VARIANT || contents == nullptr ||
+        sd_bus_message_enter_container(call, SD_BUS_TYPE_VARIANT,
+                                       contents) <= 0)
+      return false;
+    if (std::strcmp(key, property_name) == 0) {
+      if (std::strcmp(contents, "as") != 0 ||
+          sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY, "s") <= 0)
+        return false;
+      for (;;) {
+        const char *value = nullptr;
+        const int read_result = sd_bus_message_read(call, "s", &value);
+        if (read_result == 0)
+          break;
+        if (read_result < 0 || value == nullptr)
+          return false;
+        values->emplace_back(value);
+      }
+      if (sd_bus_message_exit_container(call) < 0)
+        return false;
+      *found = true;
+    } else if (sd_bus_message_skip(call, contents) < 0) {
+      return false;
+    }
+    if (sd_bus_message_exit_container(call) < 0 ||
+        sd_bus_message_exit_container(call) < 0)
+      return false;
+    if (*found)
+      break;
+  }
+  return result >= 0;
+}
+
 bool read_mount_start_policy(sd_bus_message *call, uint64_t *timeout_usec,
                              int *send_sigkill) {
   if (call == nullptr || timeout_usec == nullptr || send_sigkill == nullptr ||
@@ -317,9 +385,20 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   std::string readiness_executable;
   std::vector<std::string> readiness_arguments;
   if (!unmount) {
+    std::vector<std::string> environment;
+    bool has_environment = false;
+    const bool environment_valid = read_string_array_property(
+        call, "Environment", &environment, &has_environment);
+    const std::vector<std::string> expected_environment =
+        systemd.expected_ssh_auth_socket.empty()
+            ? std::vector<std::string>{}
+            : std::vector<std::string>{
+                  "SSH_AUTH_SOCK=" + systemd.expected_ssh_auth_socket};
     uint64_t startup_timeout_usec = 0;
     int send_sigkill = 0;
-    if (!read_exec_command(call, "ExecStart", &executable, &arguments) ||
+    if (!environment_valid || has_environment != !expected_environment.empty() ||
+        environment != expected_environment ||
+        !read_exec_command(call, "ExecStart", &executable, &arguments) ||
         !read_exec_command(call, "ExecStartPost", &readiness_executable,
                            &readiness_arguments) ||
         !read_mount_start_policy(call, &startup_timeout_usec,
@@ -331,7 +410,7 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
         readiness_arguments[1] != "-d" || arguments.empty() ||
         readiness_arguments[2] != arguments.back()) {
       std::lock_guard lock(systemd.mutex);
-      systemd.failure = "missing or invalid SFTP mount readiness probe";
+      systemd.failure = "missing or invalid SFTP environment/readiness policy";
       return sd_bus_reply_method_errorf(
           call, "org.freedesktop.systemd1.InvalidArgs",
           "missing transient SFTP readiness probe");
@@ -818,6 +897,13 @@ bool run_service_test(const char *executable) {
   CHECK(runtime_name != nullptr);
   const std::string runtime_directory(runtime_name);
   const std::string mountinfo_path = runtime_directory + "/mountinfo";
+  const char *previous_ssh_auth_socket = std::getenv("SSH_AUTH_SOCK");
+  EnvironmentRestore restore_ssh_auth_socket{
+      "SSH_AUTH_SOCK",
+      previous_ssh_auth_socket == nullptr ? "" : previous_ssh_auth_socket,
+      previous_ssh_auth_socket != nullptr};
+  const std::string test_ssh_auth_socket = runtime_directory + "/agent.sock";
+  CHECK(setenv("SSH_AUTH_SOCK", test_ssh_auth_socket.c_str(), 1) == 0);
   struct RuntimeCleanup {
     const std::string &path;
     ~RuntimeCleanup() { std::filesystem::remove_all(path); }
@@ -826,6 +912,7 @@ bool run_service_test(const char *executable) {
   CHECK(write_mountinfo(mountinfo_path, {}));
 
   FakeSystemd systemd;
+  systemd.expected_ssh_auth_socket = test_ssh_auth_socket;
   CHECK(start_fake_systemd(systemd, mountinfo_path));
 
   BusOwner client_bus;
@@ -982,6 +1069,10 @@ bool run_real_sshfs_service_test(const char *executable,
 
   FakeSystemd systemd;
   systemd.real_sshfs = true;
+  const char *ssh_auth_socket = std::getenv("SSH_AUTH_SOCK");
+  if (ssh_auth_socket != nullptr && ssh_auth_socket[0] == '/' &&
+      std::strlen(ssh_auth_socket) < 4096U)
+    systemd.expected_ssh_auth_socket = ssh_auth_socket;
   systemd.real_fusermount_path = fusermount_path;
   CHECK(start_fake_systemd(systemd, mountinfo_path));
 

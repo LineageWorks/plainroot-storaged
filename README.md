@@ -113,7 +113,13 @@ private mount-point directories with `/proc/self/mountinfo` at startup and
 during its event loop, so a service restart can rediscover active mounts. It
 does not set `allow_other`, invoke a shell, or use forced or lazy unmounts.
 Credentials and host keys remain owned by the user's SSH configuration and
-agent; the D-Bus contract accepts no secrets.
+agent; the D-Bus contract accepts no secrets. If Networkd starts with an
+absolute `SSH_AUTH_SOCK`, it forwards only that socket path to the transient
+SSHFS unit so OpenSSH can contact the user's agent. It does not forward private
+key or passphrase data, add the path to process arguments, or log it. A user
+session that starts Networkd through systemd should import `SSH_AUTH_SOCK` into
+the user manager before Networkd's first activation; without it, OpenSSH can
+still use its configured default identities.
 
 The isolated user-bus integration test starts the daemon with a private
 mountinfo fixture and a fake user-systemd manager. It checks the SFTP method

@@ -53,6 +53,7 @@ constexpr size_t kMaximumOperations = 256U;
 constexpr uint64_t kMountReadyTimeoutUsec = 20U * 1000000U;
 constexpr uint64_t kUnmountStopTimeoutUsec = 30U * 1000000U;
 constexpr uint64_t kLoopIntervalUsec = 100U * 1000U;
+constexpr size_t kMaximumAgentSocketPath = 4096U;
 
 volatile sig_atomic_t g_stopping = 0;
 
@@ -145,6 +146,7 @@ struct plainroot_network_service_impl {
   std::string runtime_directory;
   std::string sshfs_path;
   std::string fusermount_path;
+  std::string ssh_auth_socket;
   bool allow_root_for_test = false;
   std::string mountinfo_path = "/proc/self/mountinfo";
   uint64_t revision = 1;
@@ -334,6 +336,32 @@ int append_property_u64(sd_bus_message *message, const char *name,
   return sd_bus_message_append(message, "(sv)", name, "t", value);
 }
 
+int append_property_string_array(sd_bus_message *message, const char *name,
+                                 const std::vector<std::string> &values) {
+  int result = sd_bus_message_open_container(message, SD_BUS_TYPE_STRUCT,
+                                             "sv");
+  if (result >= 0)
+    result = sd_bus_message_append(message, "s", name);
+  if (result >= 0)
+    result = sd_bus_message_open_container(message, SD_BUS_TYPE_VARIANT, "as");
+  if (result >= 0)
+    result = sd_bus_message_open_container(message, SD_BUS_TYPE_ARRAY, "s");
+  if (result >= 0) {
+    for (const auto &value : values) {
+      result = sd_bus_message_append(message, "s", value.c_str());
+      if (result < 0)
+        break;
+    }
+  }
+  if (result >= 0)
+    result = sd_bus_message_close_container(message);
+  if (result >= 0)
+    result = sd_bus_message_close_container(message);
+  if (result >= 0)
+    result = sd_bus_message_close_container(message);
+  return result;
+}
+
 int append_exec_array(sd_bus_message *message, const char *property_name,
                       const std::string &executable,
                       const std::vector<std::string> &arguments,
@@ -395,6 +423,14 @@ int append_mount_service_properties(sd_bus_message *message,
                                     "Plainroot SFTP network mount");
   if (result >= 0)
     result = append_property_string(message, "Type", "exec");
+  if (result >= 0 && !impl.ssh_auth_socket.empty()) {
+    // Forward only the user's local agent endpoint; private key bytes and
+    // passphrases never enter the transient unit properties.
+    const std::vector<std::string> environment{
+        "SSH_AUTH_SOCK=" + impl.ssh_auth_socket};
+    result = append_property_string_array(message, "Environment",
+                                          environment);
+  }
   if (result >= 0)
     result = append_property_string(message, "KillMode", "control-group");
   if (result >= 0)
@@ -1475,6 +1511,13 @@ int start_network_service(plainroot_network_service *service,
     impl->runtime_directory = runtime_directory;
     impl->sshfs_path = sshfs_path;
     impl->fusermount_path = fusermount_path;
+    const char *ssh_auth_socket = std::getenv("SSH_AUTH_SOCK");
+    if (ssh_auth_socket != nullptr && ssh_auth_socket[0] == '/') {
+      const size_t length =
+          strnlen(ssh_auth_socket, kMaximumAgentSocketPath);
+      if (length > 0U && length < kMaximumAgentSocketPath)
+        impl->ssh_auth_socket.assign(ssh_auth_socket, length);
+    }
     impl->allow_root_for_test = allow_root_for_test;
     impl->mountinfo_path = mountinfo_path;
   } catch (...) {
