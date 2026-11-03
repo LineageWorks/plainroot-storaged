@@ -849,8 +849,14 @@ void reconcile(Operation &operation, const MountPolicySnapshot &snapshot,
   } else {
     if (operation.status.kind == OperationKind::mount)
       remove_mountpoint(operation);
-    (void)transition(operation, OperationState::failed,
-                     OperationError::systemd_failed);
+    // A failed normal stop that leaves the target mounted is actionable as a
+    // busy unmount: callers should close open files and retry.
+    const OperationError error =
+        operation.status.kind == OperationKind::unmount && target_present &&
+                operation.job_result == "failed"
+            ? OperationError::busy
+            : OperationError::systemd_failed;
+    (void)transition(operation, OperationState::failed, error);
   }
 }
 

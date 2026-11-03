@@ -576,7 +576,9 @@ bool run_case(FakeServices &services, const char *service_binary,
     expected_state = static_cast<uint32_t>(
         plainroot::storaged::detail::OperationState::failed);
     expected_error = static_cast<uint32_t>(
-        plainroot::storaged::detail::OperationError::systemd_failed);
+        scenario == "unmount-busy"
+            ? plainroot::storaged::detail::OperationError::busy
+            : plainroot::storaged::detail::OperationError::systemd_failed);
   }
 
   CHECK(wait_for_terminal(services.bus, services, operation_id, state, error,
