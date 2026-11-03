@@ -736,6 +736,9 @@ bool run_service_test(const char *executable) {
         mounts[0].path == operation.mount_path &&
         mounts[0].host == "files.example" && mounts[0].username == "alex" &&
         mounts[0].remote_path == "/docs");
+  /* A live remote root can have ordinary remote permissions. Startup must
+   * identify the FUSE mount before inspecting this covered mountpoint. */
+  CHECK(chmod(operation.mount_path.c_str(), 0755) == 0);
   CHECK(service_process.stop());
 
   CHECK(start_service_process(executable, runtime_directory, mountinfo_path,

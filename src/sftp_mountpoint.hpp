@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace plainroot::storaged::detail {
@@ -18,8 +19,11 @@ enum class SftpMountpointError {
   io_error,
 };
 
-/* The caller owns both descriptors after successful creation. Keep them open
- * until the mount is gone. Closing the handle does not remove the directory.
+/* The caller owns every nonnegative descriptor. Keep the parent descriptor
+ * open until the mountpoint is removed. Active mounted entries returned by
+ * list_sftp_mountpoints may have no directory descriptor because path lookup
+ * would enter the remote filesystem mounted over the private local directory.
+ * Closing the handle does not remove the directory.
  */
 struct SftpMountpoint {
   SftpMountpoint() = default;
@@ -45,14 +49,17 @@ SftpMountpointError create_sftp_mountpoint(
     int *native_error = nullptr, bool allow_root_for_test = false);
 
 /* Reopens existing Plainroot network mount-point directories without creating
- * anything. This supports reconciling user-systemd SSHFS units after the
- * network service restarts. Unrecognized entries are ignored; an unsafe
- * Plainroot directory fails closed. The root exception is only for the
- * isolated namespace integration test. */
+ * anything. Paths listed in mounted_paths are treated as active SSHFS mounts:
+ * their covered local directory is not opened or checked as a remote root may
+ * have arbitrary ownership and permissions. The parent descriptor is retained
+ * so the local directory can be removed after unmount. Unrecognized entries
+ * are ignored; an unsafe Plainroot directory fails closed. The root exception
+ * is only for the isolated namespace integration test. */
 SftpMountpointError list_sftp_mountpoints(
     uint32_t caller_uid, std::string_view runtime_directory,
     std::vector<SftpMountpoint> *output, int *native_error = nullptr,
-    bool allow_root_for_test = false);
+    bool allow_root_for_test = false,
+    const std::unordered_set<std::string> *mounted_paths = nullptr);
 
 /* Removes only this mountpoint directory via its retained parent descriptor.
  * The caller must unmount first. On failure the descriptors remain available

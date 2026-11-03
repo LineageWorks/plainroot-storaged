@@ -1402,7 +1402,7 @@ int reconcile_existing_mounts(plainroot_network_service *service) {
   std::vector<SftpMountpoint> mountpoints;
   const auto list_result = list_sftp_mountpoints(
       static_cast<uint32_t>(impl.uid), impl.runtime_directory, &mountpoints,
-      nullptr, impl.allow_root_for_test);
+      nullptr, impl.allow_root_for_test, &impl.mounted_paths);
   if (list_result != SftpMountpointError::none)
     return -EACCES;
 

@@ -253,7 +253,8 @@ SftpMountpointError create_sftp_mountpoint(
 SftpMountpointError list_sftp_mountpoints(
     uint32_t caller_uid, std::string_view runtime_directory,
     std::vector<SftpMountpoint> *output, int *native_error,
-    bool allow_root_for_test) {
+    bool allow_root_for_test,
+    const std::unordered_set<std::string> *mounted_paths) {
   if (native_error != nullptr)
     *native_error = 0;
   if (output == nullptr || !output->empty() ||
@@ -318,22 +319,29 @@ SftpMountpointError list_sftp_mountpoints(
     const std::string_view id(entry->d_name);
     if (!valid_mount_id(id))
       continue;
-    UniqueFd target_fd(openat(network_fd.get(), entry->d_name,
-                              O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if (target_fd.get() < 0) {
-      if (errno == ENOENT)
-        continue;
-      if (native_error != nullptr)
-        *native_error = errno;
-      (void)closedir(directory);
-      return errno == ELOOP || errno == ENOTDIR
-                 ? SftpMountpointError::insecure_directory
-                 : SftpMountpointError::io_error;
-    }
-    result = verify_private_directory(target_fd.get(), caller_uid);
-    if (result != SftpMountpointError::none) {
-      (void)closedir(directory);
-      return result;
+    const std::string mount_path = std::string(runtime_directory) +
+                                   "/plainroot/network/" + std::string(id);
+    const bool is_mounted = mounted_paths != nullptr &&
+                            mounted_paths->contains(mount_path);
+    UniqueFd target_fd;
+    if (!is_mounted) {
+      target_fd.reset(openat(network_fd.get(), entry->d_name,
+                             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+      if (target_fd.get() < 0) {
+        if (errno == ENOENT)
+          continue;
+        if (native_error != nullptr)
+          *native_error = errno;
+        (void)closedir(directory);
+        return errno == ELOOP || errno == ENOTDIR
+                   ? SftpMountpointError::insecure_directory
+                   : SftpMountpointError::io_error;
+      }
+      result = verify_private_directory(target_fd.get(), caller_uid);
+      if (result != SftpMountpointError::none) {
+        (void)closedir(directory);
+        return result;
+      }
     }
     UniqueFd parent_fd(dup(network_fd.get()));
     if (parent_fd.get() < 0) {
@@ -344,8 +352,7 @@ SftpMountpointError list_sftp_mountpoints(
     }
     try {
       SftpMountpoint mountpoint;
-      mountpoint.path = std::string(runtime_directory) + "/plainroot/network/" +
-                        std::string(id);
+      mountpoint.path = mount_path;
       mountpoint.id = id;
       mountpoint.directory_fd = target_fd.release();
       mountpoint.parent_fd = parent_fd.release();
@@ -370,8 +377,8 @@ SftpMountpointError remove_sftp_mountpoint(SftpMountpoint *mountpoint,
                                            int *native_error) {
   if (native_error != nullptr)
     *native_error = 0;
-  if (mountpoint == nullptr || mountpoint->directory_fd < 0 ||
-      mountpoint->parent_fd < 0 || !valid_mount_id(mountpoint->id))
+  if (mountpoint == nullptr || mountpoint->parent_fd < 0 ||
+      !valid_mount_id(mountpoint->id))
     return SftpMountpointError::invalid_argument;
 
   if (unlinkat(mountpoint->parent_fd, mountpoint->id.c_str(), AT_REMOVEDIR) <
