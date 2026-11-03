@@ -79,6 +79,7 @@ enum class OperationError : uint32_t {
   unmount_failed = 6,
   cancelled = 7,
   outcome_unknown = 8,
+  mount_failed = 9,
 };
 enum class Phase {
   queued,
@@ -773,7 +774,7 @@ void resolve_exited_connect_unit(plainroot_network_service *service,
                OperationError::cancelled);
   } else {
     transition(service->bus, operation, OperationState::failed,
-               OperationError::connection_failed);
+               OperationError::mount_failed);
   }
   operation.phase = Phase::terminal;
   operation.job_path.clear();
@@ -805,7 +806,7 @@ void process_job_result(plainroot_network_service *service,
       finish_failed_connect(service, operation,
                             operation.cancel_requested
                                 ? OperationError::cancelled
-                                : OperationError::connection_failed);
+                                : OperationError::mount_failed);
       return;
     }
     if (operation.cancel_requested) {

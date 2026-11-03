@@ -794,7 +794,7 @@ bool run_service_test(const char *executable) {
   CHECK(wait_for_operation(
       client_bus.bus, exited_connect_id,
       PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED,
-      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_CONNECTION_FAILED,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_MOUNT_FAILED,
       &operation));
   CHECK(std::chrono::steady_clock::now() - exited_connect_start <
         std::chrono::seconds(2));
