@@ -142,9 +142,9 @@ mount or mountpoint. The opt-in `tests/run_network_live_sshfs_test.sh` now
 exercises the real Networkd D-Bus service and a real read-only SSHFS mount in a
 disposable user and mount namespace. It reads `/etc/os-release` through the
 mount and disconnects it successfully. This check uses a fake user-systemd
-manager to launch the exact transient `ExecStart` and unmount commands, so it
-validates the daemon, SSHFS/FUSE data path, and normal unmount but not the live
-manager.
+manager to launch the exact transient `ExecStart`, `ExecStartPost`, and
+unmount commands. It validates the daemon, SSHFS/FUSE data path, and normal
+unmount, but not the live manager.
 
 The live user's `systemd --user` manager first exercised the production
 Networkd failure path: the SSHFS unit exited, Networkd reported failure,
