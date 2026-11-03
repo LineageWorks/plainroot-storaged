@@ -42,6 +42,7 @@ struct FakeServices {
   sd_bus_message *held_systemd_job = nullptr;
   std::string scenario;
   std::string held_unit;
+  std::string active_mount_unit;
   std::string held_job_result;
   std::string mount_options;
   std::string mount_target;
@@ -52,6 +53,22 @@ struct FakeServices {
   bool hold_authorization = false;
   bool hold_systemd_job = false;
 };
+
+std::string expected_mount_unit() {
+  const std::string target =
+      "/run/media/plainroot/u" +
+      std::to_string(static_cast<uint32_t>(getuid())) + kTargetSuffix;
+  std::string unit;
+  for (const char value : target) {
+    if (value == '/') {
+      if (!unit.empty()) unit.push_back('-');
+    } else {
+      unit.push_back(value);
+    }
+  }
+  unit += ".mount";
+  return unit;
+}
 
 #define CHECK(expression)                                                      \
   do {                                                                         \
@@ -171,6 +188,7 @@ int start_transient_unit(sd_bus_message *call, void *userdata,
     services.held_job_result = result;
     return 1;
   }
+  services.active_mount_unit = unit_name;
   const int reply = complete_systemd_job(services, call, unit_name, result);
   return reply < 0 ? reply : 1;
 }
@@ -186,8 +204,14 @@ int stop_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
                                       "invalid stop request");
   ++services.stop_calls;
   const std::string unit_name(unit);
+  if (unit_name != services.active_mount_unit)
+    return sd_bus_reply_method_errorf(
+        call, "org.freedesktop.systemd1.NoSuchUnit",
+        "mount unit is not active");
   const std::string result =
       services.scenario == "unmount-busy" ? "failed" : "done";
+  if (result == "done")
+    services.active_mount_unit.clear();
   const int reply = complete_systemd_job(services, call, unit_name, result);
   return reply < 0 ? reply : 1;
 }
@@ -495,6 +519,14 @@ bool run_case(FakeServices &services, const char *service_binary,
 
   if (scenario.starts_with("unmount-") && !make_owned_mountpoint())
     return false;
+  if (scenario == "unmount-after-restart" &&
+      services.active_mount_unit != expected_mount_unit()) {
+    std::fprintf(stderr,
+                 "FAIL: no systemd mount survived the Storaged restart\n");
+    return false;
+  }
+  if (scenario == "unmount-busy")
+    services.active_mount_unit = expected_mount_unit();
 
   const pid_t child = start_storaged(scenario, service_binary);
   CHECK(child > 0);
@@ -634,7 +666,7 @@ int main(int argc, char **argv) {
   }
 
   const char *scenarios[] = {
-      "mount-success",      "mount-read-only",   "unmount-success",
+      "mount-success",      "unmount-after-restart", "mount-read-only",
       "unmount-busy",       "stale-volume",      "unknown-volume",
       "partial-snapshot",   "mount-unplug",      "cancel-before-auth",
       "duplicate-active",   "cancel-after-dispatch",
