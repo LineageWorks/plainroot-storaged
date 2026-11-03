@@ -106,6 +106,7 @@ struct Operation {
   std::string remote_path;
   uint16_t port = 22;
   std::string mount_unit;
+  std::string mount_unit_path;
   std::string job_path;
   OperationKind kind = OperationKind::connect;
   OperationState state = OperationState::accepted;
@@ -113,9 +114,11 @@ struct Operation {
   Phase phase = Phase::queued;
   SftpMountpoint pending_mountpoint;
   sd_bus_slot *systemd_call_slot = nullptr;
+  sd_bus_slot *unit_state_call_slot = nullptr;
   bool cancel_requested = false;
   bool timed_out = false;
   uint64_t deadline_usec = 0;
+  uint64_t next_unit_state_poll_usec = 0;
 };
 
 struct MountedShare {
@@ -741,6 +744,40 @@ int begin_unmount(plainroot_network_service *service, Operation &operation) {
   return result;
 }
 
+void resolve_exited_connect_unit(plainroot_network_service *service,
+                                 Operation &operation) {
+  auto &impl = *service->impl;
+  if (!refresh_mount_snapshot(&impl)) {
+    transition(service->bus, operation, OperationState::indeterminate,
+               OperationError::outcome_unknown);
+    operation.phase = Phase::terminal;
+    operation.job_path.clear();
+    return;
+  }
+  if (fuse_mounted(impl, operation.mount_path)) {
+    if (operation.cancel_requested) {
+      if (begin_unmount(service, operation) < 0)
+        finish_failed_connect(service, operation,
+                              OperationError::outcome_unknown);
+    } else {
+      finish_successful_connect(service, operation);
+    }
+    return;
+  }
+
+  if (operation.pending_mountpoint.directory_fd >= 0)
+    (void)remove_sftp_mountpoint(&operation.pending_mountpoint);
+  if (operation.cancel_requested) {
+    transition(service->bus, operation, OperationState::cancelled,
+               OperationError::cancelled);
+  } else {
+    transition(service->bus, operation, OperationState::failed,
+               OperationError::connection_failed);
+  }
+  operation.phase = Phase::terminal;
+  operation.job_path.clear();
+}
+
 void process_job_result(plainroot_network_service *service,
                         plainroot_network_service_impl *impl,
                         Operation &operation, std::string_view unit,
@@ -959,6 +996,78 @@ int schedule_job_result_if_ready(plainroot_network_service *service,
   return 0;
 }
 
+int unit_state_reply_callback(sd_bus_message *reply, void *userdata,
+                              sd_bus_error *return_error) {
+  auto &operation = *static_cast<Operation *>(userdata);
+  operation.unit_state_call_slot =
+      sd_bus_slot_unref(operation.unit_state_call_slot);
+  if (operation.service == nullptr || operation.service->impl == nullptr ||
+      operation.phase != Phase::waiting_for_mount)
+    return 1;
+
+  const sd_bus_error *error =
+      return_error != nullptr && sd_bus_error_is_set(return_error)
+          ? return_error
+          : (reply != nullptr ? sd_bus_message_get_error(reply) : nullptr);
+  if (reply == nullptr || error != nullptr) {
+    const std::string_view name =
+        error != nullptr && error->name != nullptr ? error->name : "";
+    if (name.ends_with("NoSuchUnit") || name.ends_with("UnitNotFound") ||
+        name.ends_with("UnknownObject")) {
+      resolve_exited_connect_unit(operation.service, operation);
+    } else {
+      operation.next_unit_state_poll_usec =
+          monotonic_usec() + kLoopIntervalUsec;
+    }
+    return 1;
+  }
+
+  int result = sd_bus_message_enter_container(reply, SD_BUS_TYPE_VARIANT, "s");
+  const char *active_state = nullptr;
+  if (result > 0)
+    result = sd_bus_message_read(reply, "s", &active_state);
+  (void)sd_bus_message_exit_container(reply);
+  if (result <= 0 || active_state == nullptr) {
+    operation.next_unit_state_poll_usec =
+        monotonic_usec() + kLoopIntervalUsec;
+    return 1;
+  }
+  if (std::strcmp(active_state, "failed") == 0 ||
+      std::strcmp(active_state, "inactive") == 0) {
+    resolve_exited_connect_unit(operation.service, operation);
+  } else {
+    operation.next_unit_state_poll_usec =
+        monotonic_usec() + kLoopIntervalUsec;
+  }
+  return 1;
+}
+
+int begin_unit_state_query(Operation &operation) {
+  auto *service = operation.service;
+  if (service == nullptr || service->systemd_bus == nullptr ||
+      operation.mount_unit_path.empty())
+    return -EINVAL;
+
+  sd_bus_message *message = nullptr;
+  int result = sd_bus_message_new_method_call(
+      service->systemd_bus, &message, kSystemdName,
+      operation.mount_unit_path.c_str(), "org.freedesktop.DBus.Properties",
+      "Get");
+  if (result >= 0)
+    result = sd_bus_message_append(message, "ss",
+                                   "org.freedesktop.systemd1.Unit",
+                                   "ActiveState");
+  if (result >= 0)
+    result = sd_bus_call_async(service->systemd_bus,
+                               &operation.unit_state_call_slot, message,
+                               unit_state_reply_callback, &operation,
+                               2U * 1000000U);
+  sd_bus_message_unref(message);
+  operation.next_unit_state_poll_usec =
+      monotonic_usec() + kLoopIntervalUsec;
+  return result;
+}
+
 int return_network_error(sd_bus_message *call, const char *suffix,
                          const char *message) {
   const std::string name = std::string(kInterface) + ".Error." + suffix;
@@ -1026,6 +1135,15 @@ int method_connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
     operation->mount_path = plan.target;
     operation->mount_unit = "plainroot-sftp-" + operation->mount_id +
                             ".service";
+    char *raw_unit_path = nullptr;
+    if (sd_bus_path_encode("/org/freedesktop/systemd1/unit",
+                           operation->mount_unit.c_str(),
+                           &raw_unit_path) < 0 ||
+        raw_unit_path == nullptr)
+      throw std::bad_alloc();
+    const std::unique_ptr<char, decltype(&std::free)> unit_path_owner(
+        raw_unit_path, &std::free);
+    operation->mount_unit_path = raw_unit_path;
     const auto mountpoint_error = create_sftp_mountpoint(
         static_cast<uint32_t>(service->impl->uid),
         service->impl->runtime_directory, operation->mount_id,
@@ -1256,6 +1374,9 @@ void update_pending_operations(plainroot_network_service *service) {
       operation.timed_out = true;
       (void)begin_stop_mount(service, operation,
                              Phase::timeout_stop_method_reply);
+    } else if (operation.unit_state_call_slot == nullptr &&
+               now >= operation.next_unit_state_poll_usec) {
+      (void)begin_unit_state_query(operation);
     }
   }
 }
@@ -1492,6 +1613,13 @@ int plainroot_network_service_run(plainroot_network_service *service) {
 void plainroot_network_service_stop(plainroot_network_service *service) {
   if (service == nullptr)
     return;
+  if (service->impl != nullptr) {
+    for (auto &[id, operation] : service->impl->operations) {
+      (void)id;
+      operation->unit_state_call_slot =
+          sd_bus_slot_unref(operation->unit_state_call_slot);
+    }
+  }
   service->job_removed_slot = sd_bus_slot_unref(service->job_removed_slot);
   service->object_slot = sd_bus_slot_unref(service->object_slot);
   service->systemd_bus = sd_bus_flush_close_unref(service->systemd_bus);

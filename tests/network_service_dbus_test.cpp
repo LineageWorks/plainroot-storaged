@@ -12,6 +12,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#include <unordered_map>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -57,17 +59,20 @@ struct FakeSystemd {
 
   sd_bus *bus = nullptr;
   sd_bus_slot *object_slot = nullptr;
+  sd_bus_slot *unit_fallback_slot = nullptr;
   std::thread worker;
   std::atomic<bool> stopping{false};
   std::mutex mutex;
   std::string mountinfo_path;
   std::string next_unmount_result = "done";
   bool clear_mount_on_next_unmount = false;
+  std::string next_connect_state = "active";
   uint32_t next_job_id = 1;
   unsigned int start_calls = 0;
   unsigned int stop_calls = 0;
   std::vector<std::string> started_units;
   std::vector<std::string> stopped_units;
+  std::unordered_map<std::string, std::string> unit_states;
   std::string failure;
 };
 
@@ -112,11 +117,25 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   (void)mode;
 
   uint32_t job_id = 0;
+  char *raw_unit_path = nullptr;
+  if (sd_bus_path_encode("/org/freedesktop/systemd1/unit", unit_name,
+                         &raw_unit_path) < 0 ||
+      raw_unit_path == nullptr)
+    return -ENOMEM;
+  const std::string unit_path(raw_unit_path);
+  std::free(raw_unit_path);
   {
     std::lock_guard lock(systemd.mutex);
     ++systemd.start_calls;
     systemd.started_units.emplace_back(unit_name);
     job_id = systemd.next_job_id++;
+    const bool unmount =
+        std::string_view(unit_name).starts_with("plainroot-sftp-unmount-");
+    std::string active_state = "active";
+    if (!unmount)
+      active_state = std::exchange(systemd.next_connect_state,
+                                   std::string("active"));
+    systemd.unit_states.insert_or_assign(unit_path, active_state);
   }
   const std::string job_path =
       "/org/freedesktop/systemd1/job/" + std::to_string(job_id);
@@ -148,6 +167,24 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   }
   return sd_bus_reply_method_return(call, "o", job_path.c_str());
 }
+
+int get_unit_active_state(sd_bus *, const char *path, const char *,
+                          const char *, sd_bus_message *reply, void *userdata,
+                          sd_bus_error *) {
+  auto &systemd = *static_cast<FakeSystemd *>(userdata);
+  std::lock_guard lock(systemd.mutex);
+  const auto found = systemd.unit_states.find(path);
+  if (found == systemd.unit_states.end())
+    return -ENOENT;
+  return sd_bus_message_append(reply, "s", found->second.c_str());
+}
+
+const sd_bus_vtable kFakeUnitVtable[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_PROPERTY("ActiveState", "s", get_unit_active_state, 0,
+                    SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_VTABLE_END,
+};
 
 int stop_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   auto &systemd = *static_cast<FakeSystemd *>(userdata);
@@ -187,6 +224,11 @@ bool start_fake_systemd(FakeSystemd &systemd,
                                kSystemdPath, kSystemdInterface,
                                kSystemdVtable, &systemd) < 0)
     return false;
+  if (sd_bus_add_fallback_vtable(
+          systemd.bus, &systemd.unit_fallback_slot,
+          "/org/freedesktop/systemd1/unit", "org.freedesktop.systemd1.Unit",
+          kFakeUnitVtable, nullptr, &systemd) < 0)
+    return false;
   if (sd_bus_request_name(systemd.bus, kSystemdName, 0) < 0) return false;
   systemd.worker = std::thread([&systemd] {
     while (!systemd.stopping.load()) {
@@ -203,6 +245,7 @@ bool start_fake_systemd(FakeSystemd &systemd,
 void stop_fake_systemd(FakeSystemd &systemd) {
   systemd.stopping.store(true);
   if (systemd.worker.joinable()) systemd.worker.join();
+  systemd.unit_fallback_slot = sd_bus_slot_unref(systemd.unit_fallback_slot);
   systemd.object_slot = sd_bus_slot_unref(systemd.object_slot);
   systemd.bus = sd_bus_flush_close_unref(systemd.bus);
 }
@@ -509,8 +552,27 @@ bool run_service_test(const char *executable) {
 
   {
     std::lock_guard lock(systemd.mutex);
+    systemd.next_connect_state = "failed";
+  }
+  std::string exited_connect_id;
+  const auto exited_connect_start = std::chrono::steady_clock::now();
+  CHECK(connect_sftp(client_bus.bus, &exited_connect_id));
+  CHECK(wait_for_operation(
+      client_bus.bus, exited_connect_id,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED,
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_CONNECTION_FAILED,
+      &operation));
+  CHECK(std::chrono::steady_clock::now() - exited_connect_start <
+        std::chrono::seconds(2));
+  CHECK(!operation.mount_path.empty());
+  CHECK(!std::filesystem::exists(operation.mount_path));
+  CHECK(get_mounts(client_bus.bus, &mounts));
+  CHECK(mounts.empty());
+
+  {
+    std::lock_guard lock(systemd.mutex);
     CHECK(systemd.failure.empty());
-    CHECK(systemd.start_calls >= 4U && systemd.stop_calls >= 2U);
+    CHECK(systemd.start_calls >= 5U && systemd.stop_calls >= 2U);
     for (const auto &unit : systemd.started_units)
       CHECK(unit.starts_with("plainroot-sftp-"));
     for (const auto &unit : systemd.stopped_units)

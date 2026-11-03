@@ -112,11 +112,17 @@ user-unit configuration and activates the built daemon through the descriptor's
 the `SystemdService=` handoff through temporary user-service and D-Bus
 descriptors, queried the daemon's empty mount snapshot, and removed the
 temporary descriptors. A live `ConnectSftp` request to an unknown host-key
-alias returned `failed/connection_failed` and left no mount.
-The rejection currently waits for the 20-second mount-readiness timeout. A
-known-host SSHFS mount still cannot complete here because FUSE setup returns
-`Operation not permitted`; successful mount, agent-backed authentication,
-connection loss, and logout cleanup need acceptance in a FUSE-capable runtime.
+alias returned `failed/connection_failed` in about 175 ms, with no mount,
+mountpoint, or transient unit left behind. The daemon now polls the transient
+unit's `ActiveState` asynchronously and resolves inactive or failed units
+promptly; the 20-second mount-readiness deadline remains a fallback for an
+operation that stays active without producing a mount. After the local SSHD
+was enabled, batch key-based SSH to `localhost` succeeded and a known-host
+`ConnectSftp` request reached FUSE setup. `fusermount3` then returned
+`Operation not permitted`; the operation resolved in about 162 ms and left no
+mount or mountpoint. Successful mount, agent-backed authentication,
+connection loss, and logout cleanup still need acceptance in a FUSE-capable
+runtime.
 The network service has no GIO or GLib dependency.
 
 ## Build
