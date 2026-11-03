@@ -131,8 +131,10 @@ temporary descriptors. A live `ConnectSftp` request to an unknown host-key
 alias returned `failed/connection_failed` in about 175 ms, with no mount,
 mountpoint, or transient unit left behind. The daemon now polls the transient
 unit's `ActiveState` asynchronously and resolves inactive or failed units
-promptly; the 20-second mount-readiness deadline remains a fallback for an
-operation that stays active without producing a mount. After the local SSHD
+promptly. The transient SSHFS unit also runs `test -d <mountpoint>` as
+`ExecStartPost`, so systemd reports startup complete only after the mounted
+remote root responds; its 20-second startup timeout bounds that readiness
+check and tears down a stalled process. After the local SSHD
 was enabled, batch key-based SSH to `localhost` succeeded and a known-host
 `ConnectSftp` request reached FUSE setup. `fusermount3` then returned
 `Operation not permitted`; the operation resolved in about 162 ms and left no

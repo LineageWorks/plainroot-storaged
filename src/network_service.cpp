@@ -401,13 +401,22 @@ int append_mount_service_properties(sd_bus_message *message,
     result = append_property_string(message, "CollectMode",
                                     "inactive-or-failed");
   if (result >= 0)
-    result = append_property_bool(message, "SendSIGKILL", 0);
+    result = append_property_bool(message, "SendSIGKILL", 1);
   if (result >= 0)
     result = append_property_u64(message, "TimeoutStopUSec",
                                  kUnmountStopTimeoutUsec);
   if (result >= 0)
     result = append_exec_array(message, "ExecStart", impl.sshfs_path,
                                plan.arguments, false);
+  if (result >= 0) {
+    const std::vector<std::string> readiness_arguments{
+        "/usr/bin/test", "-d", operation.mount_path};
+    result = append_exec_array(message, "ExecStartPost", "/usr/bin/test",
+                               readiness_arguments, false);
+  }
+  if (result >= 0)
+    result = append_property_u64(message, "TimeoutStartUSec",
+                                 kMountReadyTimeoutUsec);
   if (result >= 0) {
     const std::vector<std::string> cleanup_arguments{
         impl.fusermount_path, "-u", operation.mount_path};

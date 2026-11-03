@@ -142,9 +142,17 @@ bool wait_for_mountinfo(std::string_view target, bool mounted,
   return mountinfo_contains(target) == mounted;
 }
 
-bool read_exec_start(sd_bus_message *call, std::string *executable,
-                     std::vector<std::string> *arguments) {
-  if (executable == nullptr || arguments == nullptr ||
+bool read_exec_command(sd_bus_message *call, const char *property_name,
+                       std::string *executable,
+                       std::vector<std::string> *arguments) {
+  if (call == nullptr || property_name == nullptr || executable == nullptr ||
+      arguments == nullptr ||
+      sd_bus_message_rewind(call, 1) < 0)
+    return false;
+  const char *unit_name = nullptr;
+  const char *mode = nullptr;
+  if (sd_bus_message_read(call, "ss", &unit_name, &mode) <= 0 ||
+      unit_name == nullptr || mode == nullptr ||
       sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY, "(sv)") <= 0)
     return false;
   bool found = false;
@@ -160,7 +168,7 @@ bool read_exec_start(sd_bus_message *call, std::string *executable,
         sd_bus_message_enter_container(call, SD_BUS_TYPE_VARIANT,
                                        contents) <= 0)
       return false;
-    if (std::strcmp(key, "ExecStart") == 0) {
+    if (std::strcmp(key, property_name) == 0) {
       if (std::strcmp(contents, "a(sasb)") != 0 ||
           sd_bus_message_enter_container(call, SD_BUS_TYPE_ARRAY,
                                          "(sasb)") <= 0 ||
@@ -220,20 +228,29 @@ pid_t spawn_command(const std::string &executable,
   return child;
 }
 
-bool wait_for_exit(pid_t child, std::chrono::milliseconds timeout) {
+enum class ChildExit { success, failure, timeout };
+
+ChildExit wait_for_success_or_timeout(pid_t child,
+                                      std::chrono::milliseconds timeout) {
   if (child <= 0)
-    return false;
+    return ChildExit::failure;
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   int status = 0;
   do {
     const pid_t result = waitpid(child, &status, WNOHANG);
     if (result == child)
-      return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+      return WIFEXITED(status) && WEXITSTATUS(status) == 0
+                 ? ChildExit::success
+                 : ChildExit::failure;
     if (result < 0 && errno != EINTR)
-      return false;
+      return ChildExit::failure;
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   } while (std::chrono::steady_clock::now() < deadline);
-  return false;
+  return ChildExit::timeout;
+}
+
+bool wait_for_exit(pid_t child, std::chrono::milliseconds timeout) {
+  return wait_for_success_or_timeout(child, timeout) == ChildExit::success;
 }
 
 int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
@@ -249,8 +266,26 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
       std::string_view(unit_name).starts_with("plainroot-sftp-unmount-");
   std::string executable;
   std::vector<std::string> arguments;
-  if (systemd.real_sshfs &&
-      !read_exec_start(call, &executable, &arguments)) {
+  std::string readiness_executable;
+  std::vector<std::string> readiness_arguments;
+  if (!unmount) {
+    if (!read_exec_command(call, "ExecStart", &executable, &arguments) ||
+        !read_exec_command(call, "ExecStartPost", &readiness_executable,
+                           &readiness_arguments) ||
+        readiness_executable != "/usr/bin/test" ||
+        readiness_arguments.size() != 3U ||
+        readiness_arguments[0] != "/usr/bin/test" ||
+        readiness_arguments[1] != "-d" || arguments.empty() ||
+        readiness_arguments[2] != arguments.back()) {
+      std::lock_guard lock(systemd.mutex);
+      systemd.failure = "missing or invalid SFTP mount readiness probe";
+      return sd_bus_reply_method_errorf(
+          call, "org.freedesktop.systemd1.InvalidArgs",
+          "missing transient SFTP readiness probe");
+    }
+  } else if (systemd.real_sshfs &&
+             !read_exec_command(call, "ExecStart", &executable,
+                                &arguments)) {
     std::lock_guard lock(systemd.mutex);
     systemd.failure = "could not read transient ExecStart command";
     return sd_bus_reply_method_errorf(
@@ -308,6 +343,34 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
         systemd.failure = "could not publish real SSHFS mount fixture";
         systemd.unit_states.insert_or_assign(unit_path, "failed");
       } else {
+        const pid_t probe = spawn_command(readiness_executable,
+                                          readiness_arguments);
+        const ChildExit probe_result = wait_for_success_or_timeout(
+            probe, std::chrono::seconds(20));
+        if (probe_result != ChildExit::success) {
+          if (probe_result == ChildExit::timeout && probe > 0) {
+            (void)kill(probe, SIGTERM);
+            int status = 0;
+            (void)waitpid(probe, &status, 0);
+          }
+          (void)kill(child, SIGTERM);
+          int status = 0;
+          (void)waitpid(child, &status, 0);
+          (void)write_mountinfo(systemd.mountinfo_path, {});
+          result = "failed";
+          {
+            std::lock_guard lock(systemd.mutex);
+            systemd.failure = "SFTP mount readiness probe did not complete";
+            systemd.unit_states.insert_or_assign(unit_path, "failed");
+          }
+          const int emit_result = sd_bus_emit_signal(
+              systemd.bus, kSystemdPath, kSystemdInterface, "JobRemoved",
+              "uoss", job_id, job_path.c_str(), unit_name,
+              result.c_str());
+          if (emit_result < 0)
+            return emit_result;
+          return sd_bus_reply_method_return(call, "o", job_path.c_str());
+        }
         std::lock_guard lock(systemd.mutex);
         systemd.real_mount_path = target;
         systemd.sshfs_pid = child;
