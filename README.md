@@ -174,7 +174,12 @@ override is enabled only in the test binary, inside the root-mapped namespace.
 The fake user-systemd manager executes the real daemon's transient-unit
 commands. A separate live `systemd --user` check has now mounted, read, and
 normally unmounted SSHFS, including recovery across a Networkd restart. The
-network service has no GIO or GLib dependency.
+network service has no GIO or GLib dependency. On 2026-11-04, a live
+`systemd --user` Networkd session also recovered after its SSH transport child
+was terminated: a bounded read of `/etc/os-release` through the existing mount
+succeeded after SSHFS reconnected, then `DisconnectSftp` unmounted the share.
+This simulates a dropped SSH transport, not a physical network-link outage.
+The temporary setuid helper mode was restored to root-owned `0755` afterward.
 
 ## Build
 
@@ -204,9 +209,12 @@ systemd, and catalog endpoints. The first Plainroot FileChooser integration
 lists removable volumes and already-mounted network locations, then requests
 local mount and unmount operations through this client. Interactive acceptance
 of those operations with a disposable device and disposable mount remains
-open. The first user-session SFTP provider is implemented as the separate
-`plainroot-networkd` executable described above, with a typed client in
-`plainroot-storage`. Isolated D-Bus and remote-host acceptance remain open.
+open; the live Storaged acceptance recorded below covers the CLI and service,
+not the chooser flow. The first user-session SFTP provider is implemented as
+the separate `plainroot-networkd` executable described above, with a typed
+client in `plainroot-storage`. Private-bus and live localhost SSHFS acceptance
+pass, including service restart and SSH transport recovery; non-local endpoint
+and chooser connect/open/disconnect acceptance remain open.
 
 The local-mount policy planner rejects partial snapshots, missing or ambiguous
 volume IDs, already mounted devices, invalid `/dev` source paths, and
@@ -244,10 +252,13 @@ orchestration without invoking the host system manager or mounting a block
 device. Separate live acceptance on 2026-11-03 mounted the disposable VFAT
 `/dev/sdb1` read/write through Storaged, verified a user write/read/delete, and
 unmounted it normally. This exercised live catalog revalidation and transient
-systemd mount behavior. Busy unmount, unplug during an operation, and
-service-restart recovery remain open. The acceptance also fixed Polkit's
-struct-shaped authorization reply parsing and secure per-user mountpoint
-traversal; the fake-Polkit integration test matches the live reply signature.
+systemd mount behavior. A held mount returned the expected busy result and
+remained mounted, then unmounted after the holder exited. A restarted Storaged
+instance rediscovered a mounted volume, read a probe file, and unmounted it.
+Physical unplug during a real operation remains open. The acceptance also
+fixed Polkit's struct-shaped authorization reply parsing and secure per-user
+mountpoint traversal; the fake-Polkit integration test matches the live reply
+signature.
 
 See `plainroot-docs/plainroot-storage-roadmap.md` for the storage and mount
 plan. The live installed systemd activation check passed on 2026-11-02: the
