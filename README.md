@@ -82,7 +82,8 @@ the privileged system Storaged process.
 - `ConnectSftp(host: s, username: s, port: q, remote_path: s) -> operation_id: s`
   accepts a typed endpoint and returns a short-lived opaque operation ID.
 - `DisconnectSftp(mount_id: s) -> operation_id: s` requests ordinary
-  `fusermount3 -u`; a busy mount remains available and reports failure.
+  `fusermount3 -u`; a busy mount remains available and reports the typed
+  `unmount_failed` result.
 - `GetOperation(operation_id: s) -> (kind: u, state: u, error: u,
   mount_id: s, mount_path: s)` queries the operation while it remains in the
   bounded in-memory history.
@@ -145,9 +146,13 @@ With the helper temporarily set to root-owned mode `4755`, real-systemd
 acceptance then mounted `localhost:/etc`, read `/etc/os-release`, and unmounted
 normally. A second live run restarted Networkd while the share remained active;
 a fresh instance recovered, read, and disconnected that share. Its remote root
-used ordinary `0755` permissions. The helper was restored to `0755` after the
-tests, so future host-context SSHFS mounts still depend on the system's FUSE
-helper being configured with mount-capable permissions.
+used ordinary `0755` permissions. A follow-up held the live mount busy with a
+process whose working directory was inside it. `DisconnectSftp` returned
+`unmount_failed`, and both the operation query and `findmnt` confirmed the
+share remained mounted. After releasing that process, normal disconnect
+succeeded and Networkd removed its private mountpoint. The helper was restored
+to `0755` after the tests, so future host-context SSHFS mounts still depend on
+the system's FUSE helper being configured with mount-capable permissions.
 
 Run the opt-in real-SSHFS integration check with:
 
