@@ -329,15 +329,56 @@ void begin_refresh(Operation &operation) {
 }
 
 int authorization_reply(sd_bus_message *reply, void *userdata,
-                        sd_bus_error *) {
+                        sd_bus_error *callback_error) {
   auto &operation = *static_cast<Operation *>(userdata);
   sd_bus_slot_unref(operation.authorization_slot);
   operation.authorization_slot = nullptr;
 
   int authorized = 0;
   int challenge = 0;
-  if (reply == nullptr || sd_bus_message_is_method_error(reply, nullptr) > 0 ||
-      sd_bus_message_read(reply, "bb", &authorized, &challenge) < 0) {
+  int parse_result = reply == nullptr ? -ENXIO : 0;
+  if (reply != nullptr && sd_bus_message_is_method_error(reply, nullptr) == 0) {
+    parse_result = sd_bus_message_enter_container(
+        reply, SD_BUS_TYPE_STRUCT, "bba{ss}");
+    if (parse_result >= 0)
+      parse_result = sd_bus_message_read(reply, "bb", &authorized, &challenge);
+    if (parse_result >= 0)
+      parse_result = sd_bus_message_skip(reply, "a{ss}");
+    if (parse_result >= 0)
+      parse_result = sd_bus_message_exit_container(reply);
+  }
+  if (parse_result < 0 || reply == nullptr ||
+      sd_bus_message_is_method_error(reply, nullptr) > 0) {
+    const sd_bus_error *message_error =
+        reply == nullptr ? nullptr : sd_bus_message_get_error(reply);
+    const char *error_name = message_error != nullptr &&
+                                     sd_bus_error_is_set(message_error)
+                                 ? message_error->name
+                                 : nullptr;
+    const char *error_message = message_error != nullptr &&
+                                        sd_bus_error_is_set(message_error)
+                                    ? message_error->message
+                                    : nullptr;
+    if (error_name == nullptr && callback_error != nullptr &&
+        sd_bus_error_is_set(callback_error)) {
+      error_name = callback_error->name;
+      error_message = callback_error->message;
+    }
+    const char *reply_signature =
+        reply == nullptr ? nullptr : sd_bus_message_get_signature(reply, true);
+    std::fprintf(stderr,
+                 "plainroot-storaged: Polkit CheckAuthorization failed: "
+                 "%s%s%s%s%s (parse=%d)\n",
+                 error_name == nullptr ? "invalid reply" : error_name,
+                 error_message == nullptr ? "" : ": ",
+                 error_message == nullptr ? "" : error_message,
+                 error_name == nullptr && reply != nullptr
+                     ? "; reply signature: "
+                     : "",
+                 error_name == nullptr && reply_signature != nullptr
+                     ? reply_signature
+                     : "",
+                 parse_result);
     (void)challenge;
     fail(operation, OperationError::authorization_unavailable);
     return 1;
@@ -407,13 +448,17 @@ bool make_directory(int parent_fd, const char *name, uid_t uid, gid_t gid,
   const bool mode_ok = stat_ok &&
       (user_owned ? (status.st_mode & 0077) == 0
                   : (status.st_mode & 0022) == 0);
+  const bool permissions_ok = owner_ok && mode_ok &&
+      (user_owned || fchmod(fd, mode) == 0);
   close(fd);
   *created = false;
-  return owner_ok && mode_ok;
+  return permissions_ok;
 }
 
 bool ensure_mountpoint(const MountPlan &plan, uid_t uid,
                        bool *mountpoint_created) {
+  if (mkdir("/run/media", 0755) != 0 && errno != EEXIST)
+    return false;
   int media_fd = open("/run/media",
                       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if (media_fd < 0)
@@ -443,8 +488,10 @@ bool ensure_mountpoint(const MountPlan &plan, uid_t uid,
   const int user_length =
       std::snprintf(user_name, sizeof(user_name), "u%u", uid);
   bool user_created = false;
+  // The caller must be able to traverse to the mounted root, but cannot list
+  // or create entries in this root-owned per-user directory.
   if (user_length <= 0 || static_cast<size_t>(user_length) >= sizeof(user_name) ||
-      !make_directory(plainroot_fd, user_name, 0, 0, 0700, false,
+      !make_directory(plainroot_fd, user_name, 0, 0, 0711, false,
                       &user_created)) {
     close(plainroot_fd);
     return false;

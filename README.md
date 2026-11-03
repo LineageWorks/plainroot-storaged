@@ -7,22 +7,24 @@ FileChooser backend. Device discovery and mount-table parsing remain in
 notifications, and implements authorized local mount and normal-unmount
 operations through systemd transient mount units.
 
-The local mount lifecycle implementation has not yet passed its disposable
-live-systemd acceptance tests. The private integration harness uses fake
-systemd and catalog endpoints and must not be mistaken for a real block-device
-mount. `plainroot-networkd` is a separate unprivileged user-session executable
-in this repository; it owns the first SFTP/SSHFS provider. Its service contract
-and the typed client in `plainroot-storage` are implemented and compile. Their
-isolated D-Bus tests exercise the client contract and the daemon against a fake
-user-systemd manager and synthetic mountinfo. Host runtime acceptance has
-verified systemd-mediated activation and fail-closed rejection of an unknown
-SSH host key. A direct read-only SSHFS mount and file read succeeded inside a
-disposable unprivileged user and mount namespace, but the `plainroot-networkd`
-transient user-systemd success lifecycle has not yet been accepted end to end.
-The real user manager has exercised the unit-start/failure/reconciliation path;
-host-level FUSE setup is denied outside the disposable namespace. Eject,
-probing, and destructive filesystem operations remain outside these service
-milestones.
+The local mount lifecycle passed disposable live-systemd acceptance on
+2026-11-03. Through the typed Storaged CLI, the user's unmounted `/dev/sdb1`
+VFAT volume mounted read/write, the logged-in user created/read/deleted a
+disposable test file, and the service normally unmounted it. Temporary
+D-Bus/Polkit descriptors and the systemd unit were removed; the USB was left
+unmounted. The private integration harness continues to cover additional
+operation cases through fake systemd and catalog endpoints, not a real
+block-device mount. `plainroot-networkd` is a separate unprivileged user-session
+executable in this repository; it owns the first SFTP/SSHFS provider. Its
+service contract and typed client are implemented and compile. Isolated D-Bus
+tests exercise the daemon against a fake user-systemd manager and synthetic
+mountinfo. Host runtime acceptance has verified systemd-mediated activation and
+fail-closed rejection of an unknown SSH host key. A direct read-only SSHFS
+mount and file read succeeded inside a disposable unprivileged user and mount
+namespace, but the real transient user-systemd success lifecycle has not yet
+been accepted end to end. Host-level FUSE setup is denied outside the
+disposable namespace. Eject, probing, and destructive filesystem operations
+remain outside these service milestones.
 
 ## D-Bus contract
 

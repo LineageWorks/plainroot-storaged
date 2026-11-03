@@ -63,7 +63,7 @@ struct FakeServices {
   } while (0)
 
 int reply_authorized(sd_bus_message *call) {
-  return sd_bus_reply_method_return(call, "bba{ss}", 1, 0, 0);
+  return sd_bus_reply_method_return(call, "(bba{ss})", 1, 0, 0);
 }
 
 int check_authorization(sd_bus_message *call, void *userdata,
@@ -194,7 +194,7 @@ int stop_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
 
 const sd_bus_vtable kPolkitVtable[] = {
     SD_BUS_VTABLE_START(0),
-    SD_BUS_METHOD("CheckAuthorization", "(sa{sv})sa{ss}us", "bba{ss}",
+    SD_BUS_METHOD("CheckAuthorization", "(sa{sv})sa{ss}us", "(bba{ss})",
                   check_authorization, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("CancelCheckAuthorization", "s", "", cancel_authorization,
                   SD_BUS_VTABLE_UNPRIVILEGED),
@@ -244,11 +244,6 @@ bool mount_private_runtime_root() {
                  std::strerror(errno));
     return false;
   }
-  if (mkdir("/run/media", 0755) != 0) {
-    std::fprintf(stderr, "FAIL: create private media root: %s\n",
-                 std::strerror(errno));
-    return false;
-  }
   return true;
 }
 
@@ -264,7 +259,7 @@ bool make_owned_mountpoint() {
     return lstat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode) &&
            status.st_uid == getuid() && (status.st_mode & 0777) == mode;
   };
-  if (!ensure_directory(root, 0755) || !ensure_directory(user, 0700) ||
+  if (!ensure_directory(root, 0755) || !ensure_directory(user, 0711) ||
       !ensure_directory(target, 0700)) {
     std::fprintf(stderr,
                  "FAIL: create or verify fake mounted volume target: %s\n",
