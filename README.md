@@ -64,9 +64,9 @@ Operation kinds are `0=mount`, `1=unmount`. States are `0=accepted`,
 `10=indeterminate`. Error codes are `0=none`, `1=invalid_request`,
 `2=authorization_denied`, `3=incomplete_snapshot`, `4=stale_entity`,
 `5=unsupported_filesystem`, `6=already_mounted`, `7=mount_not_owned`,
-`8=busy` (reserved; detailed busy mapping is pending), `9=systemd_failed`,
-`10=cancelled`, `11=authorization_unavailable`, `12=catalog_failed`,
-`13=outcome_unknown`, `14=mountpoint_unavailable`.
+`8=busy` (normal unmount failed while the target remains mounted),
+`9=systemd_failed`, `10=cancelled`, `11=authorization_unavailable`,
+`12=catalog_failed`, `13=outcome_unknown`, `14=mountpoint_unavailable`.
 
 The service uses `sd-bus` and has no GIO, GLib, or UDisks dependency. The
 `--session` option is for development and isolated D-Bus tests; installed
