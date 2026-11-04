@@ -19,7 +19,9 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unordered_map>
@@ -100,6 +102,44 @@ struct EnvironmentRestore {
       (void)setenv(name.c_str(), previous_value.c_str(), 1);
     else
       (void)unsetenv(name.c_str());
+  }
+};
+
+struct UnixSocketListener {
+  std::string path;
+  int fd = -1;
+
+  ~UnixSocketListener() {
+    if (fd >= 0)
+      (void)close(fd);
+    if (!path.empty())
+      (void)unlink(path.c_str());
+  }
+
+  bool listen_at(const std::string &socket_path) {
+    sockaddr_un address{};
+    if (socket_path.empty() || socket_path.front() != '/' ||
+        socket_path.size() >= sizeof(address.sun_path))
+      return false;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+      return false;
+    address.sun_family = AF_UNIX;
+    std::memcpy(address.sun_path, socket_path.c_str(),
+                socket_path.size() + 1U);
+    if (bind(fd, reinterpret_cast<const sockaddr *>(&address),
+             sizeof(address)) != 0)
+      return false;
+    path = socket_path;
+    return ::listen(fd, 4) == 0;
+  }
+
+  bool stop_listening() {
+    if (fd < 0)
+      return false;
+    const int result = close(fd);
+    fd = -1;
+    return result == 0;
   }
 };
 
@@ -405,11 +445,16 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     bool has_part_of = false;
     const bool part_of_valid =
         read_string_array_property(call, "PartOf", &part_of, &has_part_of);
+    std::string expected_ssh_auth_socket;
+    {
+      std::lock_guard lock(systemd.mutex);
+      expected_ssh_auth_socket = systemd.expected_ssh_auth_socket;
+    }
     const std::vector<std::string> expected_environment =
-        systemd.expected_ssh_auth_socket.empty()
+        expected_ssh_auth_socket.empty()
             ? std::vector<std::string>{}
             : std::vector<std::string>{
-                  "SSH_AUTH_SOCK=" + systemd.expected_ssh_auth_socket};
+                  "SSH_AUTH_SOCK=" + expected_ssh_auth_socket};
     uint64_t startup_timeout_usec = 0;
     int send_sigkill = 0;
     bool kill_control_group = false;
@@ -931,6 +976,8 @@ bool run_service_test(const char *executable) {
       previous_ssh_auth_socket == nullptr ? "" : previous_ssh_auth_socket,
       previous_ssh_auth_socket != nullptr};
   const std::string test_ssh_auth_socket = runtime_directory + "/agent.sock";
+  UnixSocketListener agent_socket;
+  CHECK(agent_socket.listen_at(test_ssh_auth_socket));
   CHECK(setenv("SSH_AUTH_SOCK", test_ssh_auth_socket.c_str(), 1) == 0);
   struct RuntimeCleanup {
     const std::string &path;
@@ -1005,6 +1052,14 @@ bool run_service_test(const char *executable) {
       PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, nullptr));
   CHECK(get_mounts(client_bus.bus, &mounts));
   CHECK(mounts.empty());
+
+  // SSH agents commonly leave their socket pathname behind when they exit.
+  // A stale path must not be forwarded to sshfs as a usable agent.
+  CHECK(agent_socket.stop_listening());
+  {
+    std::lock_guard lock(systemd.mutex);
+    systemd.expected_ssh_auth_socket.clear();
+  }
 
   std::string lost_connect_id;
   CHECK(connect_sftp(client_bus.bus, &lost_connect_id));

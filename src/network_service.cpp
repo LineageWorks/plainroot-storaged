@@ -9,7 +9,9 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/random.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -58,6 +60,31 @@ constexpr size_t kMaximumAgentSocketPath = 4096U;
 volatile sig_atomic_t g_stopping = 0;
 
 void handle_signal(int) { g_stopping = 1; }
+
+bool is_usable_agent_socket(const std::string &path, uid_t expected_uid) {
+  sockaddr_un address{};
+  if (path.empty() || path.front() != '/' ||
+      path.size() >= sizeof(address.sun_path))
+    return false;
+
+  struct stat info {};
+  if (lstat(path.c_str(), &info) != 0 || !S_ISSOCK(info.st_mode) ||
+      info.st_uid != expected_uid)
+    return false;
+
+  const int socket_fd =
+      socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (socket_fd < 0)
+    return false;
+
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, path.c_str(), path.size() + 1U);
+  const bool connected =
+      connect(socket_fd, reinterpret_cast<const sockaddr *>(&address),
+              sizeof(address)) == 0;
+  (void)close(socket_fd);
+  return connected;
+}
 
 enum class OperationKind : uint32_t { connect = 0, disconnect = 1 };
 enum class OperationState : uint32_t {
@@ -429,7 +456,8 @@ int append_mount_service_properties(sd_bus_message *message,
                                     "Plainroot SFTP network mount");
   if (result >= 0)
     result = append_property_string(message, "Type", "exec");
-  if (result >= 0 && !impl.ssh_auth_socket.empty()) {
+  if (result >= 0 &&
+      is_usable_agent_socket(impl.ssh_auth_socket, impl.uid)) {
     // Forward only the user's local agent endpoint; private key bytes and
     // passphrases never enter the transient unit properties.
     const std::vector<std::string> environment{
