@@ -143,6 +143,31 @@ struct UnixSocketListener {
   }
 };
 
+bool is_usable_agent_socket_for_current_user(const std::string &path) {
+  sockaddr_un address{};
+  if (path.empty() || path.front() != '/' ||
+      path.size() >= sizeof(address.sun_path))
+    return false;
+
+  struct stat info {};
+  if (lstat(path.c_str(), &info) != 0 || !S_ISSOCK(info.st_mode) ||
+      info.st_uid != geteuid())
+    return false;
+
+  const int socket_fd =
+      socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (socket_fd < 0)
+    return false;
+
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, path.c_str(), path.size() + 1U);
+  const bool connected =
+      connect(socket_fd, reinterpret_cast<const sockaddr *>(&address),
+              sizeof(address)) == 0;
+  (void)close(socket_fd);
+  return connected;
+}
+
 bool write_mountinfo(const std::string &path, std::string_view mount_path) {
   std::ofstream output(path, std::ios::out | std::ios::trunc);
   if (!output) return false;
@@ -467,39 +492,59 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     uint64_t startup_timeout_usec = 0;
     int send_sigkill = 0;
     bool kill_control_group = false;
-    if (!environment_valid ||
-        has_environment != !expected_environment.empty() ||
-        environment != expected_environment ||
-        !unset_environment_valid ||
-        has_unset_environment != !expected_unset_environment.empty() ||
-        unset_environment != expected_unset_environment ||
-        !part_of_valid || !has_part_of ||
-        part_of != std::vector<std::string>{"graphical-session.target"} ||
-        !read_exec_command(call, "ExecStart", &executable, &arguments) ||
-        !read_exec_command(call, "ExecStartPost", &readiness_executable,
-                           &readiness_arguments) ||
-        !read_exec_command(call, "ExecStopPost", &cleanup_executable,
-                           &cleanup_arguments) ||
-        !read_mount_start_policy(call, &startup_timeout_usec,
-                                 &send_sigkill, &kill_control_group) ||
-        startup_timeout_usec != 20U * 1000000U || send_sigkill == 0 ||
-        !kill_control_group || cleanup_executable.empty() ||
-        !std::filesystem::path(cleanup_executable).is_absolute() ||
-        cleanup_arguments.size() != 3U ||
-        cleanup_arguments[0] != cleanup_executable ||
-        cleanup_arguments[1] != "-u" || arguments.empty() ||
-        cleanup_arguments[2] != arguments.back() ||
-        readiness_executable != "/usr/bin/test" ||
-        readiness_arguments.size() != 3U ||
-        readiness_arguments[0] != "/usr/bin/test" ||
-        readiness_arguments[1] != "-d" || arguments.empty() ||
-        readiness_arguments[2] != arguments.back()) {
+    const bool start_valid =
+        read_exec_command(call, "ExecStart", &executable, &arguments);
+    const bool readiness_valid = read_exec_command(
+        call, "ExecStartPost", &readiness_executable, &readiness_arguments);
+    const bool cleanup_valid = read_exec_command(
+        call, "ExecStopPost", &cleanup_executable, &cleanup_arguments);
+    const bool policy_valid = read_mount_start_policy(
+        call, &startup_timeout_usec, &send_sigkill, &kill_control_group);
+    std::vector<std::string> invalid_properties;
+    const auto invalid = [&invalid_properties](bool valid,
+                                               const char *property) {
+      if (!valid) invalid_properties.emplace_back(property);
+    };
+    invalid(environment_valid, "Environment parse");
+    invalid(has_environment == !expected_environment.empty(),
+            "Environment presence");
+    invalid(environment == expected_environment, "Environment value");
+    invalid(unset_environment_valid, "UnsetEnvironment parse");
+    invalid(has_unset_environment == !expected_unset_environment.empty(),
+            "UnsetEnvironment presence");
+    invalid(unset_environment == expected_unset_environment,
+            "UnsetEnvironment value");
+    invalid(part_of_valid && has_part_of &&
+                part_of == std::vector<std::string>{"graphical-session.target"},
+            "PartOf");
+    invalid(start_valid, "ExecStart parse");
+    invalid(readiness_valid, "ExecStartPost parse");
+    invalid(cleanup_valid, "ExecStopPost parse");
+    invalid(policy_valid, "TimeoutStartUSec/SendSIGKILL/KillMode parse");
+    invalid(startup_timeout_usec == 20U * 1000000U, "TimeoutStartUSec value");
+    invalid(send_sigkill != 0, "SendSIGKILL value");
+    invalid(kill_control_group, "KillMode value");
+    invalid(!cleanup_executable.empty() &&
+                std::filesystem::path(cleanup_executable).is_absolute() &&
+                cleanup_arguments.size() == 3U &&
+                cleanup_arguments[0] == cleanup_executable &&
+                cleanup_arguments[1] == "-u" && !arguments.empty() &&
+                cleanup_arguments[2] == arguments.back(),
+            "ExecStopPost shape");
+    invalid(readiness_executable == "/usr/bin/test" &&
+                readiness_arguments.size() == 3U &&
+                readiness_arguments[0] == "/usr/bin/test" &&
+                readiness_arguments[1] == "-d" && !arguments.empty() &&
+                readiness_arguments[2] == arguments.back(),
+            "ExecStartPost shape");
+    if (!invalid_properties.empty()) {
       std::lock_guard lock(systemd.mutex);
-      systemd.failure =
-          "missing or invalid SFTP session/environment/readiness policy";
+      systemd.failure = "invalid transient mount properties:";
+      for (const auto &property : invalid_properties)
+        systemd.failure += " " + property;
       return sd_bus_reply_method_errorf(
           call, "org.freedesktop.systemd1.InvalidArgs",
-          "missing transient SFTP readiness probe");
+          "invalid transient SFTP properties");
     }
   } else if (systemd.real_sshfs &&
              !read_exec_command(call, "ExecStart", &executable,
@@ -889,9 +934,9 @@ bool wait_for_operation(sd_bus *bus, const std::string &id,
   while (std::chrono::steady_clock::now() < deadline) {
     Operation operation;
     if (get_operation(bus, id, &operation)) {
+      if (output != nullptr) *output = operation;
       if (operation.state == expected_state &&
           operation.error == expected_error) {
-        if (output != nullptr) *output = std::move(operation);
         return true;
       }
       if (operation.state == PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED ||
@@ -1167,7 +1212,8 @@ bool run_real_sshfs_service_test(const char *executable,
   systemd.real_sshfs = true;
   const char *ssh_auth_socket = std::getenv("SSH_AUTH_SOCK");
   if (ssh_auth_socket != nullptr && ssh_auth_socket[0] == '/' &&
-      std::strlen(ssh_auth_socket) < 4096U)
+      std::strlen(ssh_auth_socket) < 4096U &&
+      is_usable_agent_socket_for_current_user(ssh_auth_socket))
     systemd.expected_ssh_auth_socket = ssh_auth_socket;
   systemd.real_fusermount_path = fusermount_path;
   CHECK(start_fake_systemd(systemd, mountinfo_path));
@@ -1184,11 +1230,25 @@ bool run_real_sshfs_service_test(const char *executable,
   CHECK(connect_sftp(client_bus.bus, &connect_id, "localhost", username,
                      "/etc"));
   Operation operation;
-  CHECK(wait_for_operation(
+  const bool connected = wait_for_operation(
       client_bus.bus, connect_id,
       PLAINROOT_STORAGE_NETWORK_OPERATION_SUCCEEDED,
       PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, &operation,
-      std::chrono::seconds(25)));
+      std::chrono::seconds(25));
+  if (!connected) {
+    std::string systemd_failure;
+    {
+      std::lock_guard lock(systemd.mutex);
+      systemd_failure = systemd.failure;
+    }
+    std::fprintf(stderr,
+                 "Networkd SSHFS connect ended with state=%u error=%u; "
+                 "fake systemd: %s\n",
+                 operation.state, operation.error,
+                 systemd_failure.empty() ? "no failure detail"
+                                         : systemd_failure.c_str());
+  }
+  CHECK(connected);
   CHECK(!operation.mount_id.empty() && !operation.mount_path.empty());
 
   std::vector<NetworkMount> mounts;
@@ -1207,11 +1267,17 @@ bool run_real_sshfs_service_test(const char *executable,
 
   std::string disconnect_id;
   CHECK(request_disconnect(client_bus.bus, operation.mount_id, &disconnect_id));
-  CHECK(wait_for_operation(
+  Operation disconnect_operation;
+  const bool disconnected = wait_for_operation(
       client_bus.bus, disconnect_id,
       PLAINROOT_STORAGE_NETWORK_OPERATION_SUCCEEDED,
-      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, nullptr,
-      std::chrono::seconds(15)));
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE, &disconnect_operation,
+      std::chrono::seconds(15));
+  if (!disconnected)
+    std::fprintf(stderr,
+                 "Networkd SSHFS disconnect ended with state=%u error=%u\n",
+                 disconnect_operation.state, disconnect_operation.error);
+  CHECK(disconnected);
   CHECK(get_mounts(client_bus.bus, &mounts));
   CHECK(mounts.empty());
   CHECK(!mountinfo_contains(operation.mount_path));

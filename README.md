@@ -170,7 +170,10 @@ disposable user and mount namespace. It reads `/etc/os-release` through the
 mount and disconnects it successfully. This check uses a fake user-systemd
 manager to launch the exact transient `ExecStart`, `ExecStartPost`, and
 unmount commands. It validates the daemon, SSHFS/FUSE data path, and normal
-unmount, but not the live manager.
+unmount, but not the live manager. Its fake manager expects the transient unit
+to forward `SSH_AUTH_SOCK` only when the socket is owned by the service user
+and accepts a connection, matching Networkd's production validation; otherwise
+it requires `UnsetEnvironment=SSH_AUTH_SOCK`.
 
 The live user's `systemd --user` manager first exercised the production
 Networkd failure path: the SSHFS unit exited, Networkd reported failure,
