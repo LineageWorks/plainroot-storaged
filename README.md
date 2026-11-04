@@ -116,6 +116,9 @@ systemd service owns the foreground SSHFS process. The daemon reconciles its
 private mount-point directories with `/proc/self/mountinfo` at startup and
 during its event loop, so a service restart can rediscover active mounts. It
 does not set `allow_other`, invoke a shell, or use forced or lazy unmounts.
+Each transient SSHFS unit has `PartOf=graphical-session.target`, so systemd
+stops its mount when the graphical session ends without coupling it to a
+Networkd process restart.
 Credentials and host keys remain owned by the user's SSH configuration and
 agent; the D-Bus contract accepts no secrets. If Networkd starts with an
 absolute `SSH_AUTH_SOCK`, it forwards only that socket path to the transient
@@ -130,9 +133,11 @@ mountinfo fixture and a fake user-systemd manager. It checks the SFTP method
 contract, an early `JobRemoved` signal, successful connect and mount discovery,
 service-restart recovery, busy normal-unmount retention, successful normal
 unmount, and cancellation. It also asserts that SSHFS units use
-`KillMode=control-group` and register `ExecStopPost` for ordinary
-`fusermount3 -u` cleanup. This verifies the unit's cleanup contract; a real
-logout or user-manager shutdown cleanup run remains a live acceptance gate.
+`PartOf=graphical-session.target`, `KillMode=control-group`, and register
+`ExecStopPost` for ordinary `fusermount3 -u` cleanup. This ties mount lifetime
+to the graphical session while preserving recovery across a Networkd restart.
+A real graphical-session target stop or user-manager shutdown cleanup run
+remains a live acceptance gate.
 The typed client has a separate mock-bus test for
 request and signal delivery, snapshot refresh, error mapping, and owner-thread
 callbacks. These tests do not mount a host filesystem or start a real user

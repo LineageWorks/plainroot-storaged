@@ -418,6 +418,12 @@ int append_mount_service_properties(sd_bus_message *message,
                                    const Operation &operation,
                                    const SftpMountPlan &plan) {
   int result = open_unit_properties(message);
+  if (result >= 0) {
+    const std::vector<std::string> session_targets{
+        "graphical-session.target"};
+    result = append_property_string_array(message, "PartOf",
+                                          session_targets);
+  }
   if (result >= 0)
     result = append_property_string(message, "Description",
                                     "Plainroot SFTP network mount");

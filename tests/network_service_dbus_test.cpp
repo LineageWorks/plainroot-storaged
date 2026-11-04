@@ -401,6 +401,10 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     bool has_environment = false;
     const bool environment_valid = read_string_array_property(
         call, "Environment", &environment, &has_environment);
+    std::vector<std::string> part_of;
+    bool has_part_of = false;
+    const bool part_of_valid =
+        read_string_array_property(call, "PartOf", &part_of, &has_part_of);
     const std::vector<std::string> expected_environment =
         systemd.expected_ssh_auth_socket.empty()
             ? std::vector<std::string>{}
@@ -411,6 +415,8 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     bool kill_control_group = false;
     if (!environment_valid || has_environment != !expected_environment.empty() ||
         environment != expected_environment ||
+        !part_of_valid || !has_part_of ||
+        part_of != std::vector<std::string>{"graphical-session.target"} ||
         !read_exec_command(call, "ExecStart", &executable, &arguments) ||
         !read_exec_command(call, "ExecStartPost", &readiness_executable,
                            &readiness_arguments) ||
@@ -431,7 +437,8 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
         readiness_arguments[1] != "-d" || arguments.empty() ||
         readiness_arguments[2] != arguments.back()) {
       std::lock_guard lock(systemd.mutex);
-      systemd.failure = "missing or invalid SFTP environment/readiness policy";
+      systemd.failure =
+          "missing or invalid SFTP session/environment/readiness policy";
       return sd_bus_reply_method_errorf(
           call, "org.freedesktop.systemd1.InvalidArgs",
           "missing transient SFTP readiness probe");
