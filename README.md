@@ -191,6 +191,15 @@ live systemd acceptance with a temporary agent socket has also mounted, read,
 and disconnected successfully, verifying the user-manager environment reaches
 Networkd and its transient SSHFS unit.
 
+After the FUSE preflight was added, a 2026-11-04 live user-bus request to
+`localhost:/etc` first returned `FuseUnavailable` with the helper at `0755`.
+With the user-authorized temporary root-owned `4755` mode, the rebuilt
+Networkd's `ConnectSftp` and `DisconnectSftp` operations both completed
+successfully. `findmnt` confirmed the `fuse.sshfs` mount, `/etc/os-release` was
+read through it, `GetMounts` returned an empty snapshot after disconnect, and
+the helper was restored to `0755`. The permanent OS FUSE-helper configuration
+remains unchanged.
+
 Run the opt-in real-SSHFS integration check with:
 
 ```sh
