@@ -32,8 +32,12 @@ root-owned mode `4755`. A second check stopped Networkd with the mount active,
 started a new instance, read the recovered mount, and disconnected it. The
 helper was restored to mode `0755`; this host still needs an explicit
 persistent FUSE permission configuration before future host-context SSHFS
-mounts. Eject, probing, and destructive filesystem operations remain outside
-these service milestones.
+mounts. On 2026-11-04, live acceptance also imported a temporary
+`SSH_AUTH_SOCK` into the user manager, started Networkd as a transient service,
+then mounted `localhost:/etc`, read `/etc/os-release`, and disconnected it.
+The prior manager environment was restored, Networkd was stopped, the temporary
+agent was removed, and the helper was restored to `0755`. Eject, probing, and
+destructive filesystem operations remain outside these service milestones.
 
 ## D-Bus contract
 
@@ -170,7 +174,10 @@ process whose working directory was inside it. `DisconnectSftp` returned
 share remained mounted. After releasing that process, normal disconnect
 succeeded and Networkd removed its private mountpoint. The helper was restored
 to `0755` after the tests, so future host-context SSHFS mounts still depend on
-the system's FUSE helper being configured with mount-capable permissions.
+the system's FUSE helper being configured with mount-capable permissions. A
+live systemd acceptance with a temporary agent socket has also mounted, read,
+and disconnected successfully, verifying the user-manager environment reaches
+Networkd and its transient SSHFS unit.
 
 Run the opt-in real-SSHFS integration check with:
 
@@ -187,6 +194,24 @@ file paths so the test also works when run inside a root-mapped user
 namespace. It does not modify host service configuration or touch block
 devices. The test-only root override is enabled only in the test binary,
 inside that namespace.
+
+To verify the imported SSH-agent environment through the live user manager,
+run:
+
+```sh
+tests/run_network_live_user_systemd_test.sh \
+  ../build/plainroot-storaged/plainroot-networkd
+```
+
+This opt-in check requires an active user systemd manager, an `SSH_AUTH_SOCK`
+loaded with an identity trusted by localhost, strict localhost host-key data,
+and a mount-capable `/usr/bin/fusermount3` plus `/dev/fuse`. It temporarily
+imports the agent socket into the manager, starts a uniquely named transient
+Networkd service, mounts `localhost:/etc`, reads `/etc/os-release`, and
+disconnects. It restores the manager's previous `SSH_AUTH_SOCK` value and
+stops the service on exit; it does not touch block devices. A live run on
+2026-11-04 passed. The helper was temporarily set to root-owned mode `4755`
+for that run and restored to `0755` afterward.
 The fake user-systemd manager executes the real daemon's transient-unit
 commands. A separate live `systemd --user` check has now mounted, read, and
 normally unmounted SSHFS, including recovery across a Networkd restart. The
@@ -196,6 +221,9 @@ was terminated: a bounded read of `/etc/os-release` through the existing mount
 succeeded after SSHFS reconnected, then `DisconnectSftp` unmounted the share.
 This simulates a dropped SSH transport, not a physical network-link outage.
 The temporary setuid helper mode was restored to root-owned `0755` afterward.
+Another live user-systemd run on 2026-11-04 imported a temporary SSH-agent
+socket into the manager and completed the same mount/read/disconnect flow,
+confirming agent-backed authentication through the production transient unit.
 
 ## Build
 
