@@ -456,14 +456,22 @@ int append_mount_service_properties(sd_bus_message *message,
                                     "Plainroot SFTP network mount");
   if (result >= 0)
     result = append_property_string(message, "Type", "exec");
-  if (result >= 0 &&
-      is_usable_agent_socket(impl.ssh_auth_socket, impl.uid)) {
-    // Forward only the user's local agent endpoint; private key bytes and
-    // passphrases never enter the transient unit properties.
-    const std::vector<std::string> environment{
-        "SSH_AUTH_SOCK=" + impl.ssh_auth_socket};
-    result = append_property_string_array(message, "Environment",
-                                          environment);
+  if (result >= 0) {
+    if (is_usable_agent_socket(impl.ssh_auth_socket, impl.uid)) {
+      // Forward only the user's live local agent endpoint; private key bytes
+      // and passphrases never enter the transient unit properties.
+      const std::vector<std::string> environment{
+          "SSH_AUTH_SOCK=" + impl.ssh_auth_socket};
+      result = append_property_string_array(message, "Environment",
+                                            environment);
+    } else {
+      // A user manager may inject its own environment into transient units.
+      // Explicitly clear a stale manager value when this process cannot
+      // validate and safely forward the agent endpoint.
+      const std::vector<std::string> unset_environment{"SSH_AUTH_SOCK"};
+      result = append_property_string_array(message, "UnsetEnvironment",
+                                            unset_environment);
+    }
   }
   if (result >= 0)
     result = append_property_string(message, "KillMode", "control-group");

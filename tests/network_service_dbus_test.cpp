@@ -441,6 +441,11 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
     bool has_environment = false;
     const bool environment_valid = read_string_array_property(
         call, "Environment", &environment, &has_environment);
+    std::vector<std::string> unset_environment;
+    bool has_unset_environment = false;
+    const bool unset_environment_valid = read_string_array_property(
+        call, "UnsetEnvironment", &unset_environment,
+        &has_unset_environment);
     std::vector<std::string> part_of;
     bool has_part_of = false;
     const bool part_of_valid =
@@ -455,11 +460,19 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
             ? std::vector<std::string>{}
             : std::vector<std::string>{
                   "SSH_AUTH_SOCK=" + expected_ssh_auth_socket};
+    const std::vector<std::string> expected_unset_environment =
+        expected_ssh_auth_socket.empty()
+            ? std::vector<std::string>{"SSH_AUTH_SOCK"}
+            : std::vector<std::string>{};
     uint64_t startup_timeout_usec = 0;
     int send_sigkill = 0;
     bool kill_control_group = false;
-    if (!environment_valid || has_environment != !expected_environment.empty() ||
+    if (!environment_valid ||
+        has_environment != !expected_environment.empty() ||
         environment != expected_environment ||
+        !unset_environment_valid ||
+        has_unset_environment != !expected_unset_environment.empty() ||
+        unset_environment != expected_unset_environment ||
         !part_of_valid || !has_part_of ||
         part_of != std::vector<std::string>{"graphical-session.target"} ||
         !read_exec_command(call, "ExecStart", &executable, &arguments) ||
