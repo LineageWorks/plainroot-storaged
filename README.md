@@ -116,6 +116,13 @@ systemd service owns the foreground SSHFS process. The daemon reconciles its
 private mount-point directories with `/proc/self/mountinfo` at startup and
 during its event loop, so a service restart can rediscover active mounts. It
 does not set `allow_other`, invoke a shell, or use forced or lazy unmounts.
+Before accepting `ConnectSftp`, it verifies `/dev/fuse` and that the session
+has either effective `CAP_SYS_ADMIN` with access to the device or a secure,
+root-owned setuid `fusermount3` helper that is not blocked by
+`NoNewPrivileges` or a `nosuid` filesystem. A missing device or mount
+capability returns the typed D-Bus error
+`org.plainroot.Networkd1.Error.FuseUnavailable` before creating a mountpoint or
+systemd unit. The service never changes helper permissions.
 Each transient SSHFS unit has `PartOf=graphical-session.target`, so systemd
 stops its mount when the graphical session ends without coupling it to a
 Networkd process restart.

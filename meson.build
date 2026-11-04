@@ -26,7 +26,8 @@ storaged = executable(
 networkd = executable(
   'plainroot-networkd',
   ['src/network_main.cpp', 'src/network_service.cpp',
-   'src/sftp_mount_policy.cpp', 'src/sftp_mountpoint.cpp'],
+   'src/sftp_mount_policy.cpp', 'src/sftp_mountpoint.cpp',
+   'src/fuse_capability.cpp'],
   include_directories: include_directories('src'),
   dependencies: [systemd_dep],
   install: true,
@@ -35,7 +36,8 @@ networkd = executable(
 network_service_tests = executable(
   'plainroot-network-service-dbus-tests',
   ['tests/network_service_dbus_test.cpp', 'src/network_service.cpp',
-   'src/sftp_mount_policy.cpp', 'src/sftp_mountpoint.cpp'],
+   'src/sftp_mount_policy.cpp', 'src/sftp_mountpoint.cpp',
+   'src/fuse_capability.cpp'],
   include_directories: include_directories('src'),
   dependencies: [systemd_dep, storage_dep],
   cpp_args: ['-DPLAINROOT_NETWORK_TESTING'],
@@ -147,6 +149,13 @@ sftp_mountpoint_tests = executable(
   include_directories: include_directories('src'),
 )
 test('Storaged SFTP mountpoint ownership', sftp_mountpoint_tests)
+
+fuse_capability_tests = executable(
+  'plainroot-storaged-fuse-capability-tests',
+  ['tests/fuse_capability_test.cpp', 'src/fuse_capability.cpp'],
+  include_directories: include_directories('src'),
+)
+test('Storaged FUSE mount capability policy', fuse_capability_tests)
 
 operation_state_tests = executable(
   'plainroot-storaged-operation-state-tests',

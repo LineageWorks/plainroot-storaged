@@ -1,5 +1,6 @@
 #include "network_service.hpp"
 
+#include "fuse_capability.hpp"
 #include "sftp_mount_policy.hpp"
 #include "sftp_mountpoint.hpp"
 
@@ -40,7 +41,9 @@ using plainroot::storaged::detail::SftpMountPlan;
 using plainroot::storaged::detail::SftpMountpoint;
 using plainroot::storaged::detail::SftpMountpointError;
 using plainroot::storaged::detail::SftpMountPlanError;
+using plainroot::storaged::detail::FuseMountCapabilityFailure;
 using plainroot::storaged::detail::create_sftp_mountpoint;
+using plainroot::storaged::detail::probe_fuse_mount_capability;
 using plainroot::storaged::detail::make_sftp_mount_plan;
 using plainroot::storaged::detail::remove_sftp_mountpoint;
 
@@ -1195,6 +1198,13 @@ int method_connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
       service->impl->fusermount_path.empty())
     return return_network_error(call, "DependencyUnavailable",
                                 "sshfs and fusermount3 are required.");
+#ifndef PLAINROOT_NETWORK_TESTING
+  if (probe_fuse_mount_capability(service->impl->fusermount_path.c_str()) !=
+      FuseMountCapabilityFailure::none)
+    return return_network_error(
+        call, "FuseUnavailable",
+        "This session does not have permission to create FUSE mounts.");
+#endif
 
   Operation *operation = create_operation(service, OperationKind::connect);
   if (operation == nullptr)
