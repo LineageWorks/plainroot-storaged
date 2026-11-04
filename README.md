@@ -47,6 +47,16 @@ The prior manager environment was restored, Networkd was stopped, the temporary
 agent was removed, and the helper was restored to `0755`. Eject, probing, and
 destructive filesystem operations remain outside these service milestones.
 
+An additional opt-in Networkd/SSHFS acceptance script simulates a network-link
+outage in a private network namespace. It creates temporary SSH host and client
+keys, starts a temporary SSH server, mounts its `/etc` through the real
+Networkd service, disables only the namespace's loopback interface during a
+read, restores the link, and verifies a fresh remote file read before normal
+disconnect. The script uses `sudo` to create the isolated network and mount
+namespaces; it does not change the host network, SSH service, FUSE helper, or
+persistent SSH keys. This verifies interface-loss recovery in an isolated
+runtime, not an outage on the host's physical Wi-Fi or Ethernet interface.
+
 ## D-Bus contract
 
 The service owns `org.plainroot.Storaged`, object path
@@ -226,6 +236,17 @@ file paths so the test also works when run inside a root-mapped user
 namespace. It does not modify host service configuration or touch block
 devices. The test-only root override is enabled only in the test binary,
 inside that namespace.
+
+The private interface-outage test uses its own temporary SSH keys and server:
+
+```sh
+tests/run_network_live_link_loss_test.sh \
+  ../build/plainroot-storaged/plainroot-network-service-dbus-tests
+```
+
+It requires `sudo`, OpenSSH server/client tools, `iproute2`, SSHFS, and FUSE
+device access. The helper is invoked only to create disposable network and
+mount namespaces; loopback is toggled only inside that network namespace.
 
 To verify the imported SSH-agent environment through the live user manager,
 run:

@@ -16,9 +16,11 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <net/if.h>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -176,6 +178,24 @@ bool write_mountinfo(const std::string &path, std::string_view mount_path) {
            << " rw,relatime - fuse.sshfs#files.example:/docs rw\n";
   output.flush();
   return output.good();
+}
+
+bool set_test_loopback_link(bool enabled) {
+  const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (socket_fd < 0) return false;
+
+  ifreq interface_request{};
+  std::memcpy(interface_request.ifr_name, "lo", sizeof("lo"));
+  bool success = ioctl(socket_fd, SIOCGIFFLAGS, &interface_request) == 0;
+  if (success) {
+    if (enabled)
+      interface_request.ifr_flags |= static_cast<short>(IFF_UP);
+    else
+      interface_request.ifr_flags &= static_cast<short>(~IFF_UP);
+    success = ioctl(socket_fd, SIOCSIFFLAGS, &interface_request) == 0;
+  }
+  (void)close(socket_fd);
+  return success;
 }
 
 void emit_job_removed(FakeSystemd &systemd, uint32_t job_id,
@@ -886,10 +906,11 @@ bool wait_for_service(sd_bus *bus) {
 
 bool connect_sftp(sd_bus *bus, std::string *operation_id,
                   const char *host = "files.example",
-                  const char *username = "alex", const char *remote = "/docs") {
+                  const char *username = "alex", const char *remote = "/docs",
+                  uint16_t port = 22) {
   sd_bus_message *reply = nullptr;
   const int result = call_method(bus, "ConnectSftp", "ssqs", &reply,
-                                 host, username, uint16_t{22}, remote);
+                                 host, username, port, remote);
   if (result < 0) {
     sd_bus_message_unref(reply);
     return false;
@@ -1191,7 +1212,8 @@ bool run_service_test(const char *executable) {
 bool run_real_sshfs_service_test(const char *executable,
                                 const char *sshfs_wrapper,
                                 const char *fusermount_path,
-                                const char *username) {
+                                const char *username, uint16_t port,
+                                bool simulate_link_loss) {
   if (sshfs_wrapper == nullptr || sshfs_wrapper[0] != '/' ||
       fusermount_path == nullptr || fusermount_path[0] != '/' ||
       username == nullptr || username[0] == '\0')
@@ -1228,7 +1250,7 @@ bool run_real_sshfs_service_test(const char *executable,
 
   std::string connect_id;
   CHECK(connect_sftp(client_bus.bus, &connect_id, "localhost", username,
-                     "/etc"));
+                     "/etc", port));
   Operation operation;
   const bool connected = wait_for_operation(
       client_bus.bus, connect_id,
@@ -1263,6 +1285,55 @@ bool run_real_sshfs_service_test(const char *executable,
                                std::istreambuf_iterator<char>());
     CHECK(os_release.good() || os_release.eof());
     CHECK(contents.find("NAME=") != std::string::npos);
+  }
+
+  if (simulate_link_loss) {
+    CHECK(set_test_loopback_link(false));
+    struct LoopbackRestore {
+      ~LoopbackRestore() { (void)set_test_loopback_link(true); }
+    } restore_loopback;
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const std::string outage_path = operation.mount_path + "/hostname";
+    const std::vector<std::string> outage_read_command{
+        "/bin/sh", "-c", "/usr/bin/cat -- \"$1\" >/dev/null",
+        "plainroot-link-outage-read", outage_path};
+    const pid_t outage_reader =
+        spawn_command("/bin/sh", outage_read_command);
+    CHECK(outage_reader > 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    CHECK(set_test_loopback_link(true));
+
+    const ChildExit outage_result = wait_for_success_or_timeout(
+        outage_reader, std::chrono::seconds(20));
+    if (outage_result == ChildExit::timeout) {
+      (void)kill(outage_reader, SIGTERM);
+      int status = 0;
+      (void)waitpid(outage_reader, &status, 0);
+    }
+    CHECK(outage_result != ChildExit::timeout);
+
+    const std::string recovery_path = operation.mount_path + "/issue";
+    const std::vector<std::string> recovery_read_command{
+        "/bin/sh", "-c", "/usr/bin/cat -- \"$1\" >/dev/null",
+        "plainroot-link-recovery-read", recovery_path};
+    const pid_t recovery_reader =
+        spawn_command("/bin/sh", recovery_read_command);
+    CHECK(recovery_reader > 0);
+    const ChildExit recovery_result = wait_for_success_or_timeout(
+        recovery_reader, std::chrono::seconds(30));
+    if (recovery_result == ChildExit::timeout) {
+      (void)kill(recovery_reader, SIGTERM);
+      int status = 0;
+      (void)waitpid(recovery_reader, &status, 0);
+    }
+    CHECK(recovery_result == ChildExit::success);
+    CHECK(get_mounts(client_bus.bus, &mounts));
+    CHECK(mounts.size() == 1U && mounts[0].id == operation.mount_id &&
+          mounts[0].path == operation.mount_path);
+    std::fprintf(stderr,
+                 "PASS: SSHFS remained mounted through a private loopback "
+                 "link outage and served a new file after link recovery\n");
   }
 
   std::string disconnect_id;
@@ -1314,9 +1385,23 @@ int main(int argc, char **argv) {
   if (argc >= 2 && std::strcmp(argv[1], "--service") == 0)
     return run_service_child(argc, argv);
   if (argc == 5 && std::strcmp(argv[1], "--real-sshfs") == 0)
-    return run_real_sshfs_service_test(argv[0], argv[2], argv[3], argv[4])
+    return run_real_sshfs_service_test(argv[0], argv[2], argv[3], argv[4], 22,
+                                       false)
                ? 0
                : 1;
+  if (argc == 6 &&
+      std::strcmp(argv[1], "--real-sshfs-link-loss") == 0) {
+    char *port_end = nullptr;
+    const unsigned long port_value = std::strtoul(argv[5], &port_end, 10);
+    if (port_end == argv[5] || *port_end != '\0' || port_value == 0UL ||
+        port_value > 65535UL)
+      return 2;
+    return run_real_sshfs_service_test(
+               argv[0], argv[2], argv[3], argv[4],
+               static_cast<uint16_t>(port_value), true)
+               ? 0
+               : 1;
+  }
   if (argc != 1) return 2;
   if (geteuid() == 0U) {
     std::fprintf(stderr,
