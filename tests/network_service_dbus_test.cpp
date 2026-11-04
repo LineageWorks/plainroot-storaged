@@ -278,9 +278,9 @@ bool read_string_array_property(sd_bus_message *call, const char *property_name,
 }
 
 bool read_mount_start_policy(sd_bus_message *call, uint64_t *timeout_usec,
-                             int *send_sigkill) {
+                             int *send_sigkill, bool *kill_control_group) {
   if (call == nullptr || timeout_usec == nullptr || send_sigkill == nullptr ||
-      sd_bus_message_rewind(call, 1) < 0)
+      kill_control_group == nullptr || sd_bus_message_rewind(call, 1) < 0)
     return false;
   const char *unit_name = nullptr;
   const char *mode = nullptr;
@@ -291,6 +291,7 @@ bool read_mount_start_policy(sd_bus_message *call, uint64_t *timeout_usec,
 
   bool found_timeout = false;
   bool found_sigkill = false;
+  bool found_kill_mode = false;
   int result = 0;
   while ((result = sd_bus_message_enter_container(
               call, SD_BUS_TYPE_STRUCT, "sv")) > 0) {
@@ -313,6 +314,14 @@ bool read_mount_start_policy(sd_bus_message *call, uint64_t *timeout_usec,
       property_ok = std::strcmp(contents, "b") == 0 &&
                     sd_bus_message_read(call, "b", send_sigkill) > 0;
       found_sigkill = property_ok;
+    } else if (std::strcmp(key, "KillMode") == 0) {
+      const char *kill_mode = nullptr;
+      property_ok = std::strcmp(contents, "s") == 0 &&
+                    sd_bus_message_read(call, "s", &kill_mode) > 0 &&
+                    kill_mode != nullptr;
+      *kill_control_group = property_ok &&
+                            std::strcmp(kill_mode, "control-group") == 0;
+      found_kill_mode = property_ok;
     } else {
       property_ok = sd_bus_message_skip(call, contents) >= 0;
     }
@@ -322,7 +331,8 @@ bool read_mount_start_policy(sd_bus_message *call, uint64_t *timeout_usec,
       return false;
   }
   return result >= 0 && sd_bus_message_exit_container(call) >= 0 &&
-         found_timeout && found_sigkill;
+         found_timeout && found_sigkill && found_kill_mode &&
+         *kill_control_group;
 }
 
 pid_t spawn_command(const std::string &executable,
@@ -384,6 +394,8 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
   std::vector<std::string> arguments;
   std::string readiness_executable;
   std::vector<std::string> readiness_arguments;
+  std::string cleanup_executable;
+  std::vector<std::string> cleanup_arguments;
   if (!unmount) {
     std::vector<std::string> environment;
     bool has_environment = false;
@@ -396,14 +408,23 @@ int start_transient_unit(sd_bus_message *call, void *userdata, sd_bus_error *) {
                   "SSH_AUTH_SOCK=" + systemd.expected_ssh_auth_socket};
     uint64_t startup_timeout_usec = 0;
     int send_sigkill = 0;
+    bool kill_control_group = false;
     if (!environment_valid || has_environment != !expected_environment.empty() ||
         environment != expected_environment ||
         !read_exec_command(call, "ExecStart", &executable, &arguments) ||
         !read_exec_command(call, "ExecStartPost", &readiness_executable,
                            &readiness_arguments) ||
+        !read_exec_command(call, "ExecStopPost", &cleanup_executable,
+                           &cleanup_arguments) ||
         !read_mount_start_policy(call, &startup_timeout_usec,
-                                 &send_sigkill) ||
+                                 &send_sigkill, &kill_control_group) ||
         startup_timeout_usec != 20U * 1000000U || send_sigkill == 0 ||
+        !kill_control_group || cleanup_executable.empty() ||
+        !std::filesystem::path(cleanup_executable).is_absolute() ||
+        cleanup_arguments.size() != 3U ||
+        cleanup_arguments[0] != cleanup_executable ||
+        cleanup_arguments[1] != "-u" || arguments.empty() ||
+        cleanup_arguments[2] != arguments.back() ||
         readiness_executable != "/usr/bin/test" ||
         readiness_arguments.size() != 3U ||
         readiness_arguments[0] != "/usr/bin/test" ||

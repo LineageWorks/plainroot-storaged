@@ -125,7 +125,11 @@ The isolated user-bus integration test starts the daemon with a private
 mountinfo fixture and a fake user-systemd manager. It checks the SFTP method
 contract, an early `JobRemoved` signal, successful connect and mount discovery,
 service-restart recovery, busy normal-unmount retention, successful normal
-unmount, and cancellation. The typed client has a separate mock-bus test for
+unmount, and cancellation. It also asserts that SSHFS units use
+`KillMode=control-group` and register `ExecStopPost` for ordinary
+`fusermount3 -u` cleanup. This verifies the unit's cleanup contract; a real
+logout or user-manager shutdown cleanup run remains a live acceptance gate.
+The typed client has a separate mock-bus test for
 request and signal delivery, snapshot refresh, error mapping, and owner-thread
 callbacks. These tests do not mount a host filesystem or start a real user
 systemd unit. A private-bus test also checks the generated D-Bus descriptor and
