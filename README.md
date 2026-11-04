@@ -179,10 +179,14 @@ bash tests/run_network_live_sshfs_test.sh \
   ../build/plainroot-storaged/plainroot-network-service-dbus-tests
 ```
 
-It requires passwordless strict-host-key SSH to `localhost`, `sshfs`,
-`fusermount3`, and permission to create a user/mount namespace. It does not
-modify host service configuration or touch block devices. The test-only root
-override is enabled only in the test binary, inside the root-mapped namespace.
+It requires passwordless strict-host-key SSH to `localhost` through a live
+SSH agent or a conventional default identity (`id_ed25519`, `id_ecdsa`, or
+`id_rsa`), plus `sshfs`, `fusermount3`, and permission to create a user/mount
+namespace. It prefers a working agent and otherwise pins the default identity
+file paths so the test also works when run inside a root-mapped user
+namespace. It does not modify host service configuration or touch block
+devices. The test-only root override is enabled only in the test binary,
+inside that namespace.
 The fake user-systemd manager executes the real daemon's transient-unit
 commands. A separate live `systemd --user` check has now mounted, read, and
 normally unmounted SSHFS, including recovery across a Networkd restart. The
