@@ -20,6 +20,14 @@ probe file, and normally unmounted it. Temporary registrations were removed,
 the probe file was deleted, and the USB was left unmounted. The private
 integration harness continues to cover additional operation cases through fake
 systemd and catalog endpoints, not a real block-device mount.
+On 2026-11-04, physical unplug during mounted filesystem I/O also passed live
+acceptance: while Storaged had `/dev/sdb1` mounted read/write, a bounded read
+loop over a generated 32 MiB probe file returned an I/O error after the user
+removed the USB. Fresh complete catalog and Storaged snapshots omitted both
+the device and mount. After reinsertion, the probe checksum matched, the exact
+generated file was removed, and Storaged normally unmounted the volume. The
+temporary service descriptors were removed, Storaged was stopped, and the USB
+was left unmounted.
 `plainroot-networkd` is a separate unprivileged user-session
 executable in this repository; it owns the first SFTP/SSHFS provider. Its
 service contract and typed client are implemented and compile. Isolated D-Bus
@@ -338,8 +346,10 @@ unmounted it normally. This exercised live catalog revalidation and transient
 systemd mount behavior. A held mount returned the expected busy result and
 remained mounted, then unmounted after the holder exited. A restarted Storaged
 instance rediscovered a mounted volume, read a probe file, and unmounted it.
-Physical unplug during a real operation remains open. The acceptance also
-fixed Polkit's struct-shaped authorization reply parsing and secure per-user
+Physical unplug during mounted filesystem I/O was verified live on 2026-11-04:
+the read returned an I/O error, and complete catalog snapshots dropped the
+device and mount. The acceptance also fixed Polkit's struct-shaped
+authorization reply parsing and secure per-user
 mountpoint traversal; the fake-Polkit integration test matches the live reply
 signature.
 
