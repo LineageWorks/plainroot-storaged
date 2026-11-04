@@ -230,6 +230,21 @@ Another live user-systemd run on 2026-11-04 imported a temporary SSH-agent
 socket into the manager and completed the same mount/read/disconnect flow,
 confirming agent-backed authentication through the production transient unit.
 
+### FUSE deployment requirement
+
+Plainroot does not change `fusermount3` permissions. The OS image or libfuse
+package must provide the helper root-owned with setuid enabled (conventionally
+mode `04755`) for unprivileged SSHFS mounts in the host mount namespace. This
+host currently has mode `0755`, so live SSHFS mounts require the OS to
+provision the helper before normal use. Networkd reports mount setup failures;
+it does not elevate the helper or change system permissions. Mounting in a
+private user namespace is suitable for isolated tests, but those mounts are
+not visible to applications outside that namespace.
+
+See the
+[storage and mount roadmap](../plainroot-docs/plainroot-storage-roadmap.md#fuse-helper-provisioning)
+for acceptance evidence and policy.
+
 ## Build
 
 The build requires Meson, a C++23 compiler, `libsystemd`, and the installed
