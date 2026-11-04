@@ -270,6 +270,23 @@ disconnects. It restores the manager's previous `SSH_AUTH_SOCK` value and
 stops the service on exit; it does not touch block devices. A live run on
 2026-11-04 passed. The helper was temporarily set to root-owned mode `4755`
 for that run and restored to `0755` afterward.
+
+If a Networkd process already owns the session bus name, the test normally
+skips. Set `PLAINROOT_TEST_REUSE_NETWORKD=1` to reuse it, but only when its
+mount catalog is empty. This mode neither changes the daemon or manager
+environment nor stops the daemon; SSH authentication is exercised through the
+existing process.
+
+To verify production SSHFS unit teardown without stopping the desktop's actual
+graphical-session target, set `PLAINROOT_TEST_STOP_MOUNT_UNIT=1` for the same
+script. It checks the live unit's `PartOf=graphical-session.target`, stops only
+that disposable `plainroot-sftp-*.service`, then verifies the mount and
+Networkd catalog entry disappear. This exercises the production unit's
+stop/cleanup path while leaving the real graphical session running.
+On 2026-11-04 this mode passed through the existing Networkd process; the
+production SSHFS mount and catalog entry disappeared after the unit stop, and
+the actual graphical-session target stayed active. The FUSE helper was
+restored to its original owner and mode.
 The fake user-systemd manager executes the real daemon's transient-unit
 commands. A separate live `systemd --user` check has now mounted, read, and
 normally unmounted SSHFS, including recovery across a Networkd restart. The

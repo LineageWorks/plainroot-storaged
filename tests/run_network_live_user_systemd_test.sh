@@ -9,6 +9,9 @@ bus_address="unix:path=$runtime_directory/bus"
 network_name=org.plainroot.Networkd
 network_path=/org/plainroot/Networkd
 network_interface=org.plainroot.Networkd1
+default_identity_mode=${PLAINROOT_TEST_DEFAULT_IDENTITY:-0}
+reuse_networkd_mode=${PLAINROOT_TEST_REUSE_NETWORKD:-0}
+identity_file=
 
 for command_name in busctl systemctl systemd-run ssh sshfs fusermount3 \
     python3 realpath stat findmnt sed seq sleep grep; do
@@ -22,28 +25,63 @@ if [[ ! -S "$runtime_directory/bus" ]] ||
   printf 'SKIP: an active user systemd manager and bus are required\n' >&2
   exit 77
 fi
+networkd_is_running=0
 if busctl --address="$bus_address" --json=short call \
     org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
     NameHasOwner s "$network_name" |
     python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin)["data"][0] else 1)'; then
+  networkd_is_running=1
+fi
+if ((networkd_is_running)) && [[ "$reuse_networkd_mode" != 1 ]]; then
   printf 'SKIP: Networkd already owns %s on the user bus\n' "$network_name" >&2
   exit 77
-fi
-if [[ -z "${SSH_AUTH_SOCK:-}" || ! -S "$SSH_AUTH_SOCK" ]]; then
-  printf 'SKIP: SSH_AUTH_SOCK must name an available agent socket\n' >&2
+elif ((!networkd_is_running)) && [[ "$reuse_networkd_mode" == 1 ]]; then
+  printf 'SKIP: reuse mode requires an already-running Networkd\n' >&2
   exit 77
+fi
+if ((networkd_is_running)); then
+  existing_mounts=$(busctl --address="$bus_address" --json=short call \
+    "$network_name" "$network_path" "$network_interface" GetMounts)
+  if ! python3 -c '
+import json
+import sys
+data = json.load(sys.stdin)["data"]
+raise SystemExit(0 if len(data) == 2 and data[1] == [] else 1)
+' <<<"$existing_mounts"; then
+    printf 'SKIP: refusing to run while the existing Networkd has mounted shares\n' >&2
+    exit 77
+  fi
 fi
 if [[ ! -r "$ssh_home/.ssh/known_hosts" ]]; then
   printf 'SKIP: expected readable known-hosts file under %s/.ssh\n' \
     "$ssh_home" >&2
   exit 77
 fi
-if ! ssh -F /dev/null -l "$ssh_username" \
-    -o "IdentityAgent=$SSH_AUTH_SOCK" -o IdentityFile=none \
-    -o IdentitiesOnly=no -o BatchMode=yes -o StrictHostKeyChecking=yes \
-    -o "UserKnownHostsFile=$ssh_home/.ssh/known_hosts" \
-    -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=5 localhost true \
-    >/dev/null 2>&1; then
+if [[ "$reuse_networkd_mode" == 1 ]]; then
+  : # The live Networkd process owns its authentication environment.
+elif [[ "$default_identity_mode" == 1 ]]; then
+  for candidate in id_ed25519 id_ecdsa id_rsa; do
+    if [[ -r "$ssh_home/.ssh/$candidate" ]]; then
+      identity_file="$ssh_home/.ssh/$candidate"
+      break
+    fi
+  done
+  if [[ -z "$identity_file" ]] || ! ssh -F /dev/null -l "$ssh_username" \
+      -i "$identity_file" -o IdentityAgent=none -o IdentitiesOnly=yes \
+      -o BatchMode=yes -o StrictHostKeyChecking=yes \
+      -o "UserKnownHostsFile=$ssh_home/.ssh/known_hosts" \
+      -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=5 localhost true \
+      >/dev/null 2>&1; then
+    printf 'SKIP: a default identity cannot authenticate to localhost with strict host-key checking\n' >&2
+    exit 77
+  fi
+elif [[ -z "${SSH_AUTH_SOCK:-}" || ! -S "$SSH_AUTH_SOCK" ]] || \
+    ! ssh -F /dev/null -l "$ssh_username" \
+      -o "IdentityAgent=$SSH_AUTH_SOCK" -o IdentityFile=none \
+      -o IdentitiesOnly=no -o BatchMode=yes -o StrictHostKeyChecking=yes \
+      -o "UserKnownHostsFile=$ssh_home/.ssh/known_hosts" \
+      -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=5 localhost true \
+      >/dev/null 2>&1; then
   printf 'SKIP: agent-backed strict-host-key SSH to localhost is unavailable\n' >&2
   exit 77
 fi
@@ -59,6 +97,7 @@ networkd_unit="plainroot-network-live-$$"
 old_agent_socket=$(systemctl --user show-environment |
   sed -n 's/^SSH_AUTH_SOCK=//p')
 networkd_started=0
+manager_environment_changed=0
 operation_id=
 mount_id=
 mount_path=
@@ -84,11 +123,13 @@ cleanup() {
   if ((networkd_started)); then
     systemctl --user stop "$networkd_unit.service" >/dev/null 2>&1
   fi
-  if [[ -n "$old_agent_socket" ]]; then
-    systemctl --user set-environment \
-      "SSH_AUTH_SOCK=$old_agent_socket" >/dev/null 2>&1
-  else
-    systemctl --user unset-environment SSH_AUTH_SOCK >/dev/null 2>&1
+  if ((manager_environment_changed)); then
+    if [[ -n "$old_agent_socket" ]]; then
+      systemctl --user set-environment \
+        "SSH_AUTH_SOCK=$old_agent_socket" >/dev/null 2>&1
+    else
+      systemctl --user unset-environment SSH_AUTH_SOCK >/dev/null 2>&1
+    fi
   fi
   return "$saved_status"
 }
@@ -111,23 +152,55 @@ poll_operation() {
     "$id" "$timeout_seconds" >&2
   return 1
 }
+mount_snapshot_is_empty() {
+  local snapshot
+  snapshot=$(busctl --address="$bus_address" --json=short call \
+    "$network_name" "$network_path" "$network_interface" GetMounts) ||
+    return 1
+  python3 -c '
+import json
+import sys
+data = json.load(sys.stdin)["data"]
+raise SystemExit(0 if len(data) == 2 and data[1] == [] else 1)
+' <<<"$snapshot"
+}
+wait_for_mount_teardown() {
+  local path=$1
+  for _ in $(seq 1 100); do
+    if [[ -z "$(findmnt -rn --mountpoint "$path")" ]] &&
+       mount_snapshot_is_empty; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  printf 'Networkd did not remove the stopped SSHFS mount\n' >&2
+  return 1
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-systemctl --user import-environment SSH_AUTH_SOCK
-systemd-run --user --unit="$networkd_unit" --collect \
-  --property=Restart=no "$networkd_binary" >/dev/null
-networkd_started=1
-for attempt in $(seq 1 100); do
-  if busctl --address="$bus_address" --json=short call \
-      org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
-      NameHasOwner s "$network_name" 2>/dev/null |
-      python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin)["data"][0] else 1)'; then
-    break
+if [[ "$reuse_networkd_mode" != 1 ]]; then
+  manager_environment_changed=1
+  if [[ "$default_identity_mode" == 1 ]]; then
+    systemctl --user unset-environment SSH_AUTH_SOCK
+    unset SSH_AUTH_SOCK
+  else
+    systemctl --user import-environment SSH_AUTH_SOCK
   fi
-  sleep 0.1
-done
+  systemd-run --user --unit="$networkd_unit" --collect \
+    --property=Restart=no "$networkd_binary" >/dev/null
+  networkd_started=1
+  for attempt in $(seq 1 100); do
+    if busctl --address="$bus_address" --json=short call \
+        org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+        NameHasOwner s "$network_name" 2>/dev/null |
+        python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin)["data"][0] else 1)'; then
+      break
+    fi
+    sleep 0.1
+  done
+fi
 if ! busctl --address="$bus_address" --json=short call \
     org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
     NameHasOwner s "$network_name" |
@@ -151,6 +224,23 @@ if ! grep -q '^NAME=' "$mount_path/os-release"; then
   exit 1
 fi
 
+if [[ "${PLAINROOT_TEST_STOP_MOUNT_UNIT:-0}" == 1 ]]; then
+  mount_unit="plainroot-sftp-${mount_id}.service"
+  part_of=$(systemctl --user show "$mount_unit" -p PartOf --value)
+  if [[ "$part_of" != *graphical-session.target* ]]; then
+    printf '%s is not tied to graphical-session.target: %s\n' \
+      "$mount_unit" "$part_of" >&2
+    exit 1
+  fi
+  tested_mount_path=$mount_path
+  systemctl --user stop "$mount_unit"
+  wait_for_mount_teardown "$tested_mount_path"
+  mount_id=
+  mount_path=
+  printf 'PASS: stopping the production SSHFS transient unit removed its mount and Networkd catalog entry; PartOf=graphical-session.target is active\n'
+  exit 0
+fi
+
 disconnect_id=$(busctl --address="$bus_address" --json=short call \
   "$network_name" "$network_path" "$network_interface" \
   DisconnectSftp s "$mount_id" |
@@ -165,4 +255,10 @@ if findmnt -rn --mountpoint "$tested_mount_path" | grep -q .; then
   exit 1
 fi
 
-printf 'PASS: user-systemd Networkd inherited SSH_AUTH_SOCK, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+if [[ "$reuse_networkd_mode" == 1 ]]; then
+  printf 'PASS: reused the existing Networkd, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+elif [[ "$default_identity_mode" == 1 ]]; then
+  printf 'PASS: user-systemd Networkd used the default SSH identity, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+else
+  printf 'PASS: user-systemd Networkd inherited SSH_AUTH_SOCK, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+fi
