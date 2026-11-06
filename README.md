@@ -319,12 +319,15 @@ the test suite also parses the rule in boot dry-run mode when
 acceptance.
 
 The latest host check on 2026-11-06 found `/usr/bin/fusermount3` owned by
-`root:root` at mode `04755`; Networkd mounted `localhost:/etc`, read
-`/etc/os-release`, and disconnected successfully. The boot-time device-node
-issue was `/dev/fuse`: it had to be recreated as character device `10:229`
-with mode `0666` after startup, because the built-in FUSE device and installed
-udev rule did not create the node during boot. The staged tmpfiles rule now
-supplies this boot-time policy; creation on a fresh boot remains unverified.
+`root:root` at mode `04755` and `/dev/fuse` available with mode `0666`.
+Networkd mounted `localhost:/etc`, read `/etc/os-release`, then the live test
+stopped only the production transient SSHFS mount unit. The mount disappeared
+from `findmnt` and Networkd's catalog, and `PartOf=graphical-session.target`
+was confirmed while the real target stayed active. The boot-time device-node
+issue remains: `/dev/fuse` had to be recreated after startup because the
+built-in FUSE device and installed udev rule did not create it during boot.
+The staged tmpfiles rule supplies the boot-time policy; creation on a fresh
+boot remains unverified.
 Networkd reports mount setup failures; it does not create the node, elevate the
 helper, or change system permissions. Mounting in a private user namespace is
 suitable for isolated tests, but those mounts are not visible to applications
