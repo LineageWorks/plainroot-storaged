@@ -111,6 +111,7 @@ enum class OperationError : uint32_t {
   cancelled = 7,
   outcome_unknown = 8,
   mount_failed = 9,
+  busy = 10,
 };
 enum class Phase {
   queued,
@@ -781,7 +782,7 @@ void complete_stop(plainroot_network_service *service, Operation &operation,
 
   if (fuse_mounted(impl, operation.mount_path)) {
     transition(service->bus, operation, OperationState::failed,
-               OperationError::unmount_failed);
+               OperationError::busy);
     operation.phase = Phase::terminal;
     operation.job_path.clear();
     return;
@@ -917,7 +918,7 @@ void process_job_result(plainroot_network_service *service,
                             OperationError::outcome_unknown);
     } else {
       transition(service->bus, operation, OperationState::failed,
-                 OperationError::unmount_failed);
+                 OperationError::busy);
       operation.phase = Phase::terminal;
     }
     return;
@@ -933,7 +934,7 @@ void process_job_result(plainroot_network_service *service,
         complete_stop(service, operation, false);
       else {
         transition(service->bus, operation, OperationState::failed,
-                   OperationError::unmount_failed);
+                   OperationError::busy);
         operation.phase = Phase::terminal;
       }
     } else if (done || !fuse_mounted(*impl, operation.mount_path)) {
@@ -987,7 +988,7 @@ int method_reply_callback(sd_bus_message *reply, void *userdata,
                               OperationError::outcome_unknown);
       else {
         transition(service->bus, operation, OperationState::failed,
-                   OperationError::unmount_failed);
+                   OperationError::busy);
         operation.phase = Phase::terminal;
       }
     } else {

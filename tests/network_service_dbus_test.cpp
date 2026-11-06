@@ -1115,7 +1115,7 @@ bool run_service_test(const char *executable) {
   CHECK(wait_for_operation(
       client_bus.bus, unmount_id,
       PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED,
-      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_UNMOUNT_FAILED, nullptr));
+      PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_BUSY, nullptr));
   CHECK(get_mounts(client_bus.bus, &mounts));
   CHECK(mounts.size() == 1U && mounts[0].id == operation.mount_id);
 

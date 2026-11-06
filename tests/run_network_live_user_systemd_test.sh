@@ -11,15 +11,21 @@ network_path=/org/plainroot/Networkd
 network_interface=org.plainroot.Networkd1
 default_identity_mode=${PLAINROOT_TEST_DEFAULT_IDENTITY:-0}
 reuse_networkd_mode=${PLAINROOT_TEST_REUSE_NETWORKD:-0}
+document_lease_probe=${PLAINROOT_TEST_DOCUMENT_LEASE_PROBE:-}
 identity_file=
 
 for command_name in busctl systemctl systemd-run ssh sshfs fusermount3 \
-    python3 realpath stat findmnt sed seq sleep grep; do
+    python3 realpath stat findmnt sed seq sleep grep mktemp touch rm cat; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     printf 'SKIP: required command is unavailable: %s\n' "$command_name" >&2
     exit 77
   fi
 done
+if [[ -n "$document_lease_probe" && ! -x "$document_lease_probe" ]]; then
+  printf 'Document mount-lease probe is not executable: %s\n' \
+    "$document_lease_probe" >&2
+  exit 2
+fi
 if [[ ! -S "$runtime_directory/bus" ]] ||
    ! systemctl --user is-active --quiet default.target; then
   printf 'SKIP: an active user systemd manager and bus are required\n' >&2
@@ -93,6 +99,9 @@ fi
 
 export DBUS_SESSION_BUS_ADDRESS="$bus_address"
 networkd_binary=$(realpath "$networkd_binary")
+if [[ -n "$document_lease_probe" ]]; then
+  document_lease_probe=$(realpath "$document_lease_probe")
+fi
 networkd_unit="plainroot-network-live-$$"
 old_agent_socket=$(systemctl --user show-environment |
   sed -n 's/^SSH_AUTH_SOCK=//p')
@@ -101,9 +110,22 @@ manager_environment_changed=0
 operation_id=
 mount_id=
 mount_path=
+lease_probe_pid=
+lease_probe_directory=
+lease_probe_release=
+lease_probe_output=
 cleanup() {
   local saved_status=$?
   set +e
+  if [[ -n "$lease_probe_pid" ]]; then
+    touch "$lease_probe_release"
+    wait "$lease_probe_pid"
+    lease_probe_pid=
+  fi
+  if [[ -n "$lease_probe_directory" ]]; then
+    rm -rf -- "$lease_probe_directory"
+    lease_probe_directory=
+  fi
   if [[ -n "$mount_id" ]]; then
     disconnect_id=$(busctl --address="$bus_address" --json=short call \
       "$network_name" "$network_path" "$network_interface" \
@@ -149,6 +171,30 @@ poll_operation() {
     sleep 0.2
   done
   printf 'Networkd operation %s did not finish within %ss\n' \
+    "$id" "$timeout_seconds" >&2
+  return 1
+}
+poll_operation_error() {
+  local id=$1 expected_error=$2 timeout_seconds=$3 response
+  local operation_kind state error operation_mount_id operation_mount_path
+  local deadline=$((SECONDS + timeout_seconds))
+  while ((SECONDS < deadline)); do
+    response=$(busctl --address="$bus_address" --json=short call \
+      "$network_name" "$network_path" "$network_interface" \
+      GetOperation s "$id") || return 1
+    IFS=$'\t' read -r operation_kind state error operation_mount_id operation_mount_path \
+      < <(python3 -c 'import json,sys; print("\t".join(str(x) for x in json.load(sys.stdin)["data"]))' <<<"$response")
+    if [[ "$state" == 4 || "$state" == 5 || "$state" == 6 || "$state" == 7 ]]; then
+      if [[ "$state" == 5 && "$error" == "$expected_error" ]]; then
+        return 0
+      fi
+      printf 'Networkd operation %s ended state=%s error=%s; expected failure error=%s\n' \
+        "$id" "$state" "$error" "$expected_error" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+  printf 'Networkd operation %s did not reach the expected error within %ss\n' \
     "$id" "$timeout_seconds" >&2
   return 1
 }
@@ -222,6 +268,56 @@ fi
 if ! grep -q '^NAME=' "$mount_path/os-release"; then
   printf 'SSHFS mount did not return /etc/os-release\n' >&2
   exit 1
+fi
+
+if [[ -n "$document_lease_probe" ]]; then
+  lease_probe_directory=$(mktemp -d \
+    "${TMPDIR:-/tmp}/plainroot-editor-mount-lease.XXXXXX")
+  lease_probe_release=$lease_probe_directory/release
+  lease_probe_output=$lease_probe_directory/output
+  "$document_lease_probe" "$mount_path/os-release" "$lease_probe_release" \
+    >"$lease_probe_output" 2>&1 &
+  lease_probe_pid=$!
+  probe_ready=0
+  for _ in $(seq 1 100); do
+    if grep -q '^READY$' "$lease_probe_output"; then
+      probe_ready=1
+      break
+    fi
+    if ! kill -0 "$lease_probe_pid" 2>/dev/null; then
+      cat "$lease_probe_output" >&2
+      printf 'Editor document did not acquire its filesystem lease\n' >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+  if ((probe_ready == 0)); then
+    cat "$lease_probe_output" >&2
+    printf 'Timed out waiting for Editor document filesystem lease\n' >&2
+    exit 1
+  fi
+
+  busy_disconnect_id=$(busctl --address="$bus_address" --json=short call \
+    "$network_name" "$network_path" "$network_interface" \
+    DisconnectSftp s "$mount_id" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0])')
+  poll_operation_error "$busy_disconnect_id" 10 35
+  if [[ -z "$(findmnt -rn --mountpoint "$mount_path")" ]] ||
+     ! grep -q '^NAME=' "$mount_path/os-release"; then
+    printf 'Busy disconnect removed or invalidated the leased SSHFS mount\n' >&2
+    exit 1
+  fi
+  touch "$lease_probe_release"
+  wait "$lease_probe_pid"
+  lease_probe_pid=
+  if ! grep -q '^RELEASED$' "$lease_probe_output"; then
+    cat "$lease_probe_output" >&2
+    printf 'Editor document did not release its filesystem lease\n' >&2
+    exit 1
+  fi
+  rm -rf -- "$lease_probe_directory"
+  lease_probe_directory=
+  printf 'PASS: Editor document lease made Networkd report BUSY; the mount remained readable until the document released it\n'
 fi
 
 if [[ "${PLAINROOT_TEST_STOP_MOUNT_UNIT:-0}" == 1 ]]; then
