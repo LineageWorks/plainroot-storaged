@@ -314,7 +314,9 @@ node during later tmpfiles runs. This follows the
 which recommends the `!` suffix for static device nodes because udev does not
 manage nodes created at runtime. The OS image must run the system tmpfiles setup
 service during boot. The staged package payload can be checked independently;
-creation on a fresh boot still needs live OS acceptance.
+the test suite also parses the rule in boot dry-run mode when
+`systemd-tmpfiles` is installed. Creation on a fresh boot still needs live OS
+acceptance.
 
 The latest host check on 2026-11-06 found `/usr/bin/fusermount3` owned by
 `root:root` at mode `04755`; Networkd mounted `localhost:/etc`, read
