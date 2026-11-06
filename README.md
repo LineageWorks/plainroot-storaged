@@ -38,9 +38,9 @@ transient user-systemd unit mounted `localhost:/etc`, read a file, and
 unmounted successfully while `/usr/bin/fusermount3` was temporarily set to
 root-owned mode `4755`. A second check stopped Networkd with the mount active,
 started a new instance, read the recovered mount, and disconnected it. The
-helper was restored to mode `0755`; this host still needs an explicit
-persistent FUSE permission configuration before future host-context SSHFS
-mounts. On 2026-11-04, live acceptance also imported a temporary
+helper was restored to mode `0755`; at that point, future host-context SSHFS
+mounts still required persistent FUSE permission configuration. On 2026-11-04,
+live acceptance also imported a temporary
 `SSH_AUTH_SOCK` into the user manager, started Networkd as a transient service,
 then mounted `localhost:/etc`, read `/etc/os-release`, and disconnected it.
 The prior manager environment was restored, Networkd was stopped, the temporary
@@ -304,12 +304,19 @@ confirming agent-backed authentication through the production transient unit.
 
 Plainroot does not change `fusermount3` permissions. The OS image or libfuse
 package must provide the helper root-owned with setuid enabled (conventionally
-mode `04755`) for unprivileged SSHFS mounts in the host mount namespace. This
-host currently has mode `0755`, so live SSHFS mounts require the OS to
-provision the helper before normal use. Networkd reports mount setup failures;
-it does not elevate the helper or change system permissions. Mounting in a
-private user namespace is suitable for isolated tests, but those mounts are
-not visible to applications outside that namespace.
+mode `04755`) for unprivileged SSHFS mounts in the host mount namespace. The
+latest host check on 2026-11-06 found `/usr/bin/fusermount3` owned by
+`root:root` at mode `04755`; Networkd mounted `localhost:/etc`, read
+`/etc/os-release`, and disconnected successfully. The remaining boot-time
+provisioning issue is `/dev/fuse`: it had to be recreated as character device
+`10:229` with mode `0666` after startup, because the built-in FUSE device and
+installed udev rule did not create the node during boot. The OS image must
+create `/dev/fuse` persistently, for example with a systemd-tmpfiles rule such
+as `c! /dev/fuse 0666 - - 10:229`, or an equivalent boot-time device rule.
+Networkd reports mount setup failures; it does not create the node, elevate the
+helper, or change system permissions. Mounting in a private user namespace is
+suitable for isolated tests, but those mounts are not visible to applications
+outside that namespace.
 
 See the
 [storage and mount roadmap](../plainroot-docs/plainroot-storage-roadmap.md#fuse-helper-provisioning)
