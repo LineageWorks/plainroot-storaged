@@ -180,12 +180,12 @@ bool write_mountinfo(const std::string &path, std::string_view mount_path) {
   return output.good();
 }
 
-bool set_test_loopback_link(bool enabled) {
+bool set_test_link(bool enabled) {
   const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (socket_fd < 0) return false;
 
   ifreq interface_request{};
-  std::memcpy(interface_request.ifr_name, "lo", sizeof("lo"));
+  std::memcpy(interface_request.ifr_name, "pr-client0", sizeof("pr-client0"));
   bool success = ioctl(socket_fd, SIOCGIFFLAGS, &interface_request) == 0;
   if (success) {
     if (enabled)
@@ -1212,11 +1212,13 @@ bool run_service_test(const char *executable) {
 bool run_real_sshfs_service_test(const char *executable,
                                 const char *sshfs_wrapper,
                                 const char *fusermount_path,
-                                const char *username, uint16_t port,
+                                const char *host, const char *username,
+                                uint16_t port,
                                 bool simulate_link_loss) {
   if (sshfs_wrapper == nullptr || sshfs_wrapper[0] != '/' ||
       fusermount_path == nullptr || fusermount_path[0] != '/' ||
-      username == nullptr || username[0] == '\0')
+      host == nullptr || host[0] == '\0' || username == nullptr ||
+      username[0] == '\0')
     return false;
   char runtime_template[] = "/tmp/plainroot-network-live-test-XXXXXX";
   char *runtime_name = mkdtemp(runtime_template);
@@ -1249,7 +1251,7 @@ bool run_real_sshfs_service_test(const char *executable,
   CHECK(wait_for_service(client_bus.bus));
 
   std::string connect_id;
-  CHECK(connect_sftp(client_bus.bus, &connect_id, "localhost", username,
+  CHECK(connect_sftp(client_bus.bus, &connect_id, host, username,
                      "/etc", port));
   Operation operation;
   const bool connected = wait_for_operation(
@@ -1277,7 +1279,7 @@ bool run_real_sshfs_service_test(const char *executable,
   CHECK(get_mounts(client_bus.bus, &mounts));
   CHECK(mounts.size() == 1U && mounts[0].id == operation.mount_id &&
         mounts[0].path == operation.mount_path &&
-        mounts[0].host == "localhost" && mounts[0].username == username &&
+        mounts[0].host == host && mounts[0].username == username &&
         mounts[0].remote_path == "/etc");
   {
     std::ifstream os_release(operation.mount_path + "/os-release");
@@ -1288,10 +1290,10 @@ bool run_real_sshfs_service_test(const char *executable,
   }
 
   if (simulate_link_loss) {
-    CHECK(set_test_loopback_link(false));
-    struct LoopbackRestore {
-      ~LoopbackRestore() { (void)set_test_loopback_link(true); }
-    } restore_loopback;
+    CHECK(set_test_link(false));
+    struct LinkRestore {
+      ~LinkRestore() { (void)set_test_link(true); }
+    } restore_link;
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const std::string outage_path = operation.mount_path + "/hostname";
@@ -1302,7 +1304,7 @@ bool run_real_sshfs_service_test(const char *executable,
         spawn_command("/bin/sh", outage_read_command);
     CHECK(outage_reader > 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
-    CHECK(set_test_loopback_link(true));
+    CHECK(set_test_link(true));
 
     const ChildExit outage_result = wait_for_success_or_timeout(
         outage_reader, std::chrono::seconds(20));
@@ -1332,7 +1334,7 @@ bool run_real_sshfs_service_test(const char *executable,
     CHECK(mounts.size() == 1U && mounts[0].id == operation.mount_id &&
           mounts[0].path == operation.mount_path);
     std::fprintf(stderr,
-                 "PASS: SSHFS remained mounted through a private loopback "
+                 "PASS: SSHFS remained mounted through a private veth "
                  "link outage and served a new file after link recovery\n");
   }
 
@@ -1385,11 +1387,11 @@ int main(int argc, char **argv) {
   if (argc >= 2 && std::strcmp(argv[1], "--service") == 0)
     return run_service_child(argc, argv);
   if (argc == 5 && std::strcmp(argv[1], "--real-sshfs") == 0)
-    return run_real_sshfs_service_test(argv[0], argv[2], argv[3], argv[4], 22,
-                                       false)
+    return run_real_sshfs_service_test(argv[0], argv[2], argv[3], "localhost",
+                                       argv[4], 22, false)
                ? 0
                : 1;
-  if (argc == 6 &&
+  if (argc == 7 &&
       std::strcmp(argv[1], "--real-sshfs-link-loss") == 0) {
     char *port_end = nullptr;
     const unsigned long port_value = std::strtoul(argv[5], &port_end, 10);
@@ -1397,7 +1399,7 @@ int main(int argc, char **argv) {
         port_value > 65535UL)
       return 2;
     return run_real_sshfs_service_test(
-               argv[0], argv[2], argv[3], argv[4],
+               argv[0], argv[2], argv[3], argv[6], argv[4],
                static_cast<uint16_t>(port_value), true)
                ? 0
                : 1;
