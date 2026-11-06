@@ -318,16 +318,17 @@ the test suite also parses the rule in boot dry-run mode when
 `systemd-tmpfiles` is installed. Creation on a fresh boot still needs live OS
 acceptance.
 
-The latest host check on 2026-11-06 found `/usr/bin/fusermount3` owned by
-`root:root` at mode `04755` and `/dev/fuse` available with mode `0666`.
-Networkd mounted `localhost:/etc`, read `/etc/os-release`, then the live test
-stopped only the production transient SSHFS mount unit. The mount disappeared
-from `findmnt` and Networkd's catalog, and `PartOf=graphical-session.target`
-was confirmed while the real target stayed active. The boot-time device-node
-issue remains: `/dev/fuse` had to be recreated after startup because the
-built-in FUSE device and installed udev rule did not create it during boot.
-The staged tmpfiles rule supplies the boot-time policy; creation on a fresh
-boot remains unverified.
+On 2026-11-06, the live host was rebooted and `/dev/fuse` was already present
+before `systemd-tmpfiles-setup-dev.service` completed. It was character device
+`10:229`, mode `0666`, owned by `root:root`; `/usr/bin/fusermount3` was
+root-owned mode `04755`. Networkd mounted `localhost:/etc`, read
+`/etc/os-release`, then the live test stopped only the production transient
+SSHFS mount unit. The mount disappeared from `findmnt` and Networkd's catalog,
+and `PartOf=graphical-session.target` was confirmed while the real target
+stayed active. No helper permission changes were needed. The staged Plainroot
+tmpfiles rule was not installed in this host prefix, so this verifies this
+host's fresh-boot FUSE availability and mount lifecycle, not a clean OS image
+install of Plainroot's rule.
 Networkd reports mount setup failures; it does not create the node, elevate the
 helper, or change system permissions. Mounting in a private user namespace is
 suitable for isolated tests, but those mounts are not visible to applications
