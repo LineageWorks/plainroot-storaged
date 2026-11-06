@@ -304,15 +304,25 @@ confirming agent-backed authentication through the production transient unit.
 
 Plainroot does not change `fusermount3` permissions. The OS image or libfuse
 package must provide the helper root-owned with setuid enabled (conventionally
-mode `04755`) for unprivileged SSHFS mounts in the host mount namespace. The
-latest host check on 2026-11-06 found `/usr/bin/fusermount3` owned by
+mode `04755`) for unprivileged SSHFS mounts in the host mount namespace.
+`plainroot-storaged` installs
+`/usr/lib/tmpfiles.d/plainroot-fuse.conf`, which creates the static `/dev/fuse`
+character-device node at boot with mode `0666` and major/minor `10:229`. This
+systemd-tmpfiles static-node rule is boot-only and does not replace an existing
+node during later tmpfiles runs. This follows the
+[systemd tmpfiles documentation](https://github.com/systemd/systemd/blob/main/man/tmpfiles.d.xml),
+which recommends the `!` suffix for static device nodes because udev does not
+manage nodes created at runtime. The OS image must run the system tmpfiles setup
+service during boot. The staged package payload can be checked independently;
+creation on a fresh boot still needs live OS acceptance.
+
+The latest host check on 2026-11-06 found `/usr/bin/fusermount3` owned by
 `root:root` at mode `04755`; Networkd mounted `localhost:/etc`, read
-`/etc/os-release`, and disconnected successfully. The remaining boot-time
-provisioning issue is `/dev/fuse`: it had to be recreated as character device
-`10:229` with mode `0666` after startup, because the built-in FUSE device and
-installed udev rule did not create the node during boot. The OS image must
-create `/dev/fuse` persistently, for example with a systemd-tmpfiles rule such
-as `c! /dev/fuse 0666 - - 10:229`, or an equivalent boot-time device rule.
+`/etc/os-release`, and disconnected successfully. The boot-time device-node
+issue was `/dev/fuse`: it had to be recreated as character device `10:229`
+with mode `0666` after startup, because the built-in FUSE device and installed
+udev rule did not create the node during boot. The staged tmpfiles rule now
+supplies this boot-time policy; creation on a fresh boot remains unverified.
 Networkd reports mount setup failures; it does not create the node, elevate the
 helper, or change system permissions. Mounting in a private user namespace is
 suitable for isolated tests, but those mounts are not visible to applications

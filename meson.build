@@ -66,6 +66,10 @@ install_data(
   'data/plainroot-storaged.service',
   install_dir: get_option('prefix') / 'lib/systemd/system',
 )
+install_data(
+  'data/plainroot-fuse.conf',
+  install_dir: get_option('prefix') / 'lib/tmpfiles.d',
+)
 networkd_service_config = configuration_data()
 networkd_service_config.set(
   'BINDIR', join_paths(get_option('prefix'), get_option('bindir')),
