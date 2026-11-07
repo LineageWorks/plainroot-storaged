@@ -365,9 +365,12 @@ which recommends the `!` suffix for static device nodes because udev does not
 manage nodes created at runtime. The OS image must run the system tmpfiles setup
 service during boot. Run `just check-storaged-stage-payload` after staging to
 verify the installed rule matches the source payload. The test suite also
-parses the rule in boot dry-run mode when
-`systemd-tmpfiles` is installed. Creation on a fresh boot still needs live OS
-acceptance.
+parses the rule in boot dry-run mode when `systemd-tmpfiles` is installed. The
+rule was executed against a disposable alternate root and created the expected
+node. A host reboot also confirmed `/dev/fuse` availability and the installed
+libfuse helper mode, but the Plainroot rule was not installed in that host
+prefix; installation into and fresh-boot acceptance of a complete OS image
+remain deployment checks.
 
 On 2026-11-06, the live host was rebooted and `/dev/fuse` was already present
 before `systemd-tmpfiles-setup-dev.service` completed. It was character device
@@ -415,14 +418,15 @@ status updates through its owner-thread dispatch callback. Private-namespace
 orchestration tests cover the operation control flow with fake Polkit,
 systemd, and catalog endpoints. The first Plainroot FileChooser integration
 lists removable volumes and already-mounted network locations, then requests
-local mount and unmount operations through this client. Interactive acceptance
-of those operations with a disposable device and disposable mount remains
-open; the live Storaged acceptance recorded below covers the CLI and service,
-not the chooser flow. The first user-session SFTP provider is implemented as
-the separate `plainroot-networkd` executable described above, with a typed
-client in `plainroot-storage`. Private-bus and live localhost SSHFS acceptance
-pass, including service restart and SSH transport recovery; non-local endpoint
-and chooser connect/open/disconnect acceptance remain open.
+local mount and unmount operations through this client. Live chooser
+acceptance mounted, browsed, and unmounted the disposable VFAT volume, and
+connected to `localhost:/etc`, opened `os-release`, and disconnected the
+managed SSHFS share. The first user-session SFTP provider is implemented as the
+separate `plainroot-networkd` executable described above, with a typed client
+in `plainroot-storage`. Private-bus and live localhost SSHFS acceptance pass,
+including service restart, agent authentication, busy leases, and isolated
+link-loss recovery. Deployment into a complete OS image and testing against a
+separate remote SSH host remain separate acceptance checks.
 
 The local-mount policy planner rejects partial snapshots, missing or ambiguous
 volume IDs, already mounted devices, invalid `/dev` source paths, and
