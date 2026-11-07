@@ -271,6 +271,20 @@ stops the service on exit; it does not touch block devices. A live run on
 2026-11-04 passed. The helper was temporarily set to root-owned mode `4755`
 for that run and restored to `0755` afterward.
 
+To verify SSHFS write access using the default SSH identity, opt into a
+disposable probe under the localhost user's `/tmp` directory:
+
+```sh
+PLAINROOT_TEST_DEFAULT_IDENTITY=1 PLAINROOT_TEST_SFTP_WRITE_PROBE=1 \
+  tests/run_network_live_user_systemd_test.sh \
+  ../build/plainroot-storaged/plainroot-networkd
+```
+
+This mode mounts `localhost:/tmp`, creates a uniquely named probe file through
+the mount, reads it back, removes it, and then disconnects. Cleanup retries
+removal before disconnect if an earlier step fails. It cannot be combined with
+the Editor document-lease probe.
+
 If a Networkd process already owns the session bus name, the test normally
 skips. Set `PLAINROOT_TEST_REUSE_NETWORKD=1` to reuse it, but only when its
 mount catalog is empty. This mode neither changes the daemon or manager
@@ -299,6 +313,28 @@ The temporary setuid helper mode was restored to root-owned `0755` afterward.
 Another live user-systemd run on 2026-11-04 imported a temporary SSH-agent
 socket into the manager and completed the same mount/read/disconnect flow,
 confirming agent-backed authentication through the production transient unit.
+
+To verify teardown when the actual user graphical-session target stops, run:
+
+```sh
+PLAINROOT_TEST_DEFAULT_IDENTITY=1 PLAINROOT_TEST_STOP_GRAPHICAL_SESSION=1 \
+  tests/run_network_live_user_systemd_test.sh \
+  ../build/plainroot-storaged/plainroot-networkd
+```
+
+This mode requires active `graphical-session.target` and
+`hyprland-session.target` units and starts a temporary Networkd instance. It
+mounts `localhost:/etc`, confirms the production mount unit is tied to the
+target, stops `graphical-session.target`, verifies the mount and Networkd
+catalog entry disappear, then restores the session through
+`hyprland-session.target` because the graphical target rejects direct manual
+starts. This deliberately interrupts the graphical session and must not be
+used when that disruption is unacceptable.
+
+On 2026-11-07 this acceptance passed in the active Hyprland session. Stopping
+the real target removed the localhost SSHFS mount and Networkd catalog entry;
+the harness restored both session targets through `hyprland-session.target`.
+No SSHFS mount or temporary Networkd unit remained afterward.
 
 ### FUSE deployment requirement
 

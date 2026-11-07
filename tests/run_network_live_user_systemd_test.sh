@@ -12,7 +12,36 @@ network_interface=org.plainroot.Networkd1
 default_identity_mode=${PLAINROOT_TEST_DEFAULT_IDENTITY:-0}
 reuse_networkd_mode=${PLAINROOT_TEST_REUSE_NETWORKD:-0}
 document_lease_probe=${PLAINROOT_TEST_DOCUMENT_LEASE_PROBE:-}
+write_probe_mode=${PLAINROOT_TEST_SFTP_WRITE_PROBE:-0}
+stop_graphical_session_mode=${PLAINROOT_TEST_STOP_GRAPHICAL_SESSION:-0}
+remote_directory=/etc
 identity_file=
+write_probe_path=
+write_probe_content=
+restore_hyprland_session_target=0
+
+if [[ "$write_probe_mode" != 0 && "$write_probe_mode" != 1 ]]; then
+  printf 'PLAINROOT_TEST_SFTP_WRITE_PROBE must be 0 or 1\n' >&2
+  exit 2
+fi
+if [[ "$write_probe_mode" == 1 ]]; then
+  if [[ -n "$document_lease_probe" ]]; then
+    printf 'SFTP write probe cannot be combined with the document lease probe\n' >&2
+    exit 2
+  fi
+  remote_directory=/tmp
+fi
+if [[ "$stop_graphical_session_mode" != 0 && "$stop_graphical_session_mode" != 1 ]]; then
+  printf 'PLAINROOT_TEST_STOP_GRAPHICAL_SESSION must be 0 or 1\n' >&2
+  exit 2
+fi
+if [[ "$stop_graphical_session_mode" == 1 ]]; then
+  if [[ "${PLAINROOT_TEST_STOP_MOUNT_UNIT:-0}" == 1 ||
+        "$reuse_networkd_mode" == 1 || "$write_probe_mode" == 1 ]]; then
+    printf 'Graphical-session stop probe requires an isolated read-only test run\n' >&2
+    exit 2
+  fi
+fi
 
 for command_name in busctl systemctl systemd-run ssh sshfs fusermount3 \
     python3 realpath stat findmnt sed seq sleep grep mktemp touch rm cat; do
@@ -29,6 +58,12 @@ fi
 if [[ ! -S "$runtime_directory/bus" ]] ||
    ! systemctl --user is-active --quiet default.target; then
   printf 'SKIP: an active user systemd manager and bus are required\n' >&2
+  exit 77
+fi
+if [[ "$stop_graphical_session_mode" == 1 ]] &&
+   { ! systemctl --user is-active --quiet graphical-session.target ||
+     ! systemctl --user is-active --quiet hyprland-session.target; }; then
+  printf 'SKIP: active graphical-session.target and hyprland-session.target are required\n' >&2
   exit 77
 fi
 networkd_is_running=0
@@ -126,6 +161,14 @@ cleanup() {
     rm -rf -- "$lease_probe_directory"
     lease_probe_directory=
   fi
+  if [[ -n "$write_probe_path" && -e "$write_probe_path" ]]; then
+    rm -f -- "$write_probe_path"
+    if [[ -e "$write_probe_path" ]]; then
+      saved_status=1
+      printf 'Unable to remove the temporary SSHFS write probe: %s\n' \
+        "$write_probe_path" >&2
+    fi
+  fi
   if [[ -n "$mount_id" ]]; then
     disconnect_id=$(busctl --address="$bus_address" --json=short call \
       "$network_name" "$network_path" "$network_interface" \
@@ -151,6 +194,16 @@ cleanup() {
         "SSH_AUTH_SOCK=$old_agent_socket" >/dev/null 2>&1
     else
       systemctl --user unset-environment SSH_AUTH_SOCK >/dev/null 2>&1
+    fi
+  fi
+  if ((restore_hyprland_session_target)); then
+    if systemctl --user start hyprland-session.target >/dev/null 2>&1 &&
+       systemctl --user is-active --quiet hyprland-session.target &&
+       systemctl --user is-active --quiet graphical-session.target; then
+      restore_hyprland_session_target=0
+    else
+      saved_status=1
+      printf 'Unable to restore the Hyprland graphical session after acceptance\n' >&2
     fi
   fi
   return "$saved_status"
@@ -257,7 +310,7 @@ fi
 
 operation_id=$(busctl --address="$bus_address" --json=short call \
   "$network_name" "$network_path" "$network_interface" \
-  ConnectSftp ssqs localhost "$ssh_username" 22 /etc |
+  ConnectSftp ssqs localhost "$ssh_username" 22 "$remote_directory" |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0])')
 poll_operation "$operation_id" 30
 operation_id=
@@ -265,7 +318,35 @@ if [[ -z "$mount_id" || -z "$mount_path" ]]; then
   printf 'Networkd succeeded without returning a mount identity and path\n' >&2
   exit 1
 fi
-if ! grep -q '^NAME=' "$mount_path/os-release"; then
+if [[ "$write_probe_mode" == 1 ]]; then
+  write_probe_path="$mount_path/.plainroot-networkd-write-probe-${BASHPID}-${RANDOM}"
+  if [[ -e "$write_probe_path" ]]; then
+    printf 'Refusing to overwrite an existing SSHFS write probe\n' >&2
+    write_probe_path=
+    exit 1
+  fi
+  write_probe_content="plainroot-networkd-write-probe-${BASHPID}-${RANDOM}"
+  printf '%s\n' "$write_probe_content" >"$write_probe_path"
+  if [[ "$(cat -- "$write_probe_path")" != "$write_probe_content" ]]; then
+    printf 'SSHFS write probe content did not read back correctly\n' >&2
+    exit 1
+  fi
+  rm -- "$write_probe_path"
+  removed=0
+  for _ in $(seq 1 10); do
+    if [[ ! -e "$write_probe_path" ]]; then
+      removed=1
+      break
+    fi
+    sleep 0.1
+  done
+  if ((removed == 0)); then
+    printf 'SSHFS write probe still exists after removal\n' >&2
+    exit 1
+  fi
+  write_probe_path=
+  printf 'PASS: SSHFS created, read, and removed a temporary file in localhost:/tmp\n'
+elif ! grep -q '^NAME=' "$mount_path/os-release"; then
   printf 'SSHFS mount did not return /etc/os-release\n' >&2
   exit 1
 fi
@@ -320,6 +401,35 @@ if [[ -n "$document_lease_probe" ]]; then
   printf 'PASS: Editor document lease made Networkd report BUSY; the mount remained readable until the document released it\n'
 fi
 
+if [[ "$stop_graphical_session_mode" == 1 ]]; then
+  mount_unit="plainroot-sftp-${mount_id}.service"
+  part_of=$(systemctl --user show "$mount_unit" -p PartOf --value)
+  if [[ "$part_of" != *graphical-session.target* ]]; then
+    printf '%s is not tied to graphical-session.target: %s\n' \
+      "$mount_unit" "$part_of" >&2
+    exit 1
+  fi
+  tested_mount_path=$mount_path
+  restore_hyprland_session_target=1
+  systemctl --user stop graphical-session.target
+  wait_for_mount_teardown "$tested_mount_path"
+  if systemctl --user is-active --quiet graphical-session.target; then
+    printf 'graphical-session.target remained active after stop\n' >&2
+    exit 1
+  fi
+  mount_id=
+  mount_path=
+  systemctl --user start hyprland-session.target
+  if ! systemctl --user is-active --quiet hyprland-session.target ||
+     ! systemctl --user is-active --quiet graphical-session.target; then
+    printf 'Hyprland graphical-session targets did not return to active state\n' >&2
+    exit 1
+  fi
+  restore_hyprland_session_target=0
+  printf 'PASS: stopping graphical-session.target removed the production SSHFS mount and Networkd catalog entry; the Hyprland session targets were restored active\n'
+  exit 0
+fi
+
 if [[ "${PLAINROOT_TEST_STOP_MOUNT_UNIT:-0}" == 1 ]]; then
   mount_unit="plainroot-sftp-${mount_id}.service"
   part_of=$(systemctl --user show "$mount_unit" -p PartOf --value)
@@ -352,9 +462,21 @@ if findmnt -rn --mountpoint "$tested_mount_path" | grep -q .; then
 fi
 
 if [[ "$reuse_networkd_mode" == 1 ]]; then
-  printf 'PASS: reused the existing Networkd, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+  if [[ "$write_probe_mode" == 1 ]]; then
+    printf 'PASS: reused the existing Networkd, mounted localhost:/tmp read/write, and disconnected\n'
+  else
+    printf 'PASS: reused the existing Networkd, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+  fi
 elif [[ "$default_identity_mode" == 1 ]]; then
-  printf 'PASS: user-systemd Networkd used the default SSH identity, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+  if [[ "$write_probe_mode" == 1 ]]; then
+    printf 'PASS: user-systemd Networkd used the default SSH identity, mounted localhost:/tmp read/write, and disconnected\n'
+  else
+    printf 'PASS: user-systemd Networkd used the default SSH identity, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+  fi
 else
-  printf 'PASS: user-systemd Networkd inherited SSH_AUTH_SOCK, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+  if [[ "$write_probe_mode" == 1 ]]; then
+    printf 'PASS: user-systemd Networkd inherited SSH_AUTH_SOCK, mounted localhost:/tmp read/write, and disconnected\n'
+  else
+    printf 'PASS: user-systemd Networkd inherited SSH_AUTH_SOCK, mounted localhost:/etc, read /etc/os-release, and disconnected\n'
+  fi
 fi
