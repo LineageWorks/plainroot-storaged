@@ -363,8 +363,9 @@ node during later tmpfiles runs. This follows the
 [systemd tmpfiles documentation](https://github.com/systemd/systemd/blob/main/man/tmpfiles.d.xml),
 which recommends the `!` suffix for static device nodes because udev does not
 manage nodes created at runtime. The OS image must run the system tmpfiles setup
-service during boot. The staged package payload can be checked independently;
-the test suite also parses the rule in boot dry-run mode when
+service during boot. Run `just check-storaged-stage-payload` after staging to
+verify the installed rule matches the source payload. The test suite also
+parses the rule in boot dry-run mode when
 `systemd-tmpfiles` is installed. Creation on a fresh boot still needs live OS
 acceptance.
 
