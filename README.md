@@ -285,6 +285,20 @@ the mount, reads it back, removes it, and then disconnects. Cleanup retries
 removal before disconnect if an earlier step fails. It cannot be combined with
 the Editor document-lease probe.
 
+To verify that the Editor's open document keeps the managed mount busy until
+the document releases it, pass the compiled document-lease probe:
+
+```sh
+PLAINROOT_TEST_DEFAULT_IDENTITY=1 \
+PLAINROOT_TEST_DOCUMENT_LEASE_PROBE=../build/plainroot-editor/plainroot-editor-document-mount-lease-probe \
+  tests/run_network_live_user_systemd_test.sh \
+  ../build/plainroot-storaged/plainroot-networkd
+```
+
+The probe opens `/etc/os-release` through the real Editor `Document` class.
+Networkd must report `BUSY` while that document is open, keep the file
+readable, then disconnect normally after the document releases its lease.
+
 If a Networkd process already owns the session bus name, the test normally
 skips. Set `PLAINROOT_TEST_REUSE_NETWORKD=1` to reuse it, but only when its
 mount catalog is empty. This mode neither changes the daemon or manager
