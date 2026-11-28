@@ -290,7 +290,7 @@ the document releases it, pass the compiled document-lease probe:
 
 ```sh
 PLAINROOT_TEST_DEFAULT_IDENTITY=1 \
-PLAINROOT_TEST_DOCUMENT_LEASE_PROBE=../build/plainroot-editor/plainroot-editor-document-mount-lease-probe \
+PLAINROOT_TEST_DOCUMENT_LEASE_PROBE=../plainroot-desktop-consumers/build/plainroot-editor/plainroot-editor-document-mount-lease-probe \
   tests/run_network_live_user_systemd_test.sh \
   ../build/plainroot-storaged/plainroot-networkd
 ```
