@@ -159,6 +159,8 @@ plainroot_storage_result_v1 plainroot_storage_catalog_request_refresh_v1(
   if (catalog == nullptr)
     return PLAINROOT_STORAGE_INVALID_ARGUMENT;
   ++catalog->refresh_count;
+  if (catalog->scenario == "disconnect-while-refreshing")
+    return PLAINROOT_STORAGE_OK;
   const bool partial = catalog->scenario == "partial-snapshot" &&
                        catalog->refresh_count == 1;
   const bool removed = catalog->scenario == "mount-unplug" &&

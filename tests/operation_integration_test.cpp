@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -87,6 +88,8 @@ int check_authorization(sd_bus_message *call, void *userdata,
                         sd_bus_error *) {
   auto &services = *static_cast<FakeServices *>(userdata);
   ++services.authorization_calls;
+  if (services.scenario == "deny-authorization")
+    return sd_bus_reply_method_return(call, "(bba{ss})", 0, 0, 0);
   if (services.hold_authorization) {
     services.held_authorization = sd_bus_message_ref(call);
     return 1;
@@ -504,6 +507,53 @@ bool send_duplicate_request(sd_bus *bus) {
   return busy;
 }
 
+bool verify_requester_disconnect(FakeServices &services, bool while_authorizing) {
+  sd_bus *requester_bus = nullptr;
+  CHECK(sd_bus_open_user(&requester_bus) >= 0);
+  // Keep this connection independent from the fixture's authority and manager.
+  std::unique_ptr<sd_bus, decltype(&sd_bus_flush_close_unref)> requester(
+      requester_bus, sd_bus_flush_close_unref);
+  std::string operation;
+  CHECK(request_mount(requester.get(), kVolumeId, false, operation));
+  const auto expected = while_authorizing
+      ? plainroot::storaged::detail::OperationState::authorizing
+      : plainroot::storaged::detail::OperationState::refreshing_snapshot;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  uint32_t kind = 0, state = 0, error = 0;
+  uint64_t revision = 0;
+  do {
+    CHECK(get_operation(requester.get(), services, operation, kind, state, error, revision));
+    if (state == static_cast<uint32_t>(expected) &&
+        (!while_authorizing || services.held_authorization != nullptr))
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  } while (std::chrono::steady_clock::now() < deadline);
+  CHECK(state == static_cast<uint32_t>(expected));
+  CHECK(!while_authorizing || services.held_authorization != nullptr);
+  requester.reset();
+
+  // A new requester can retry the same volume once the pending work is retired.
+  // Deny that retry so the fixture also verifies that neither request dispatches.
+  services.hold_authorization = false;
+  services.scenario = "deny-authorization";
+  std::string retry;
+  const auto retry_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  do {
+    CHECK(process_fake_bus(services));
+    if (request_mount(services.bus, kVolumeId, false, retry))
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  } while (std::chrono::steady_clock::now() < retry_deadline);
+  CHECK(!retry.empty() && retry != operation);
+  CHECK(wait_for_terminal(services.bus, services, retry, state, error, revision));
+  CHECK(state == static_cast<uint32_t>(plainroot::storaged::detail::OperationState::failed));
+  CHECK(error == static_cast<uint32_t>(plainroot::storaged::detail::OperationError::authorization_denied));
+  CHECK(services.authorization_calls == 2);
+  CHECK(services.authorization_cancellations == (while_authorizing ? 1U : 0U));
+  CHECK(services.start_calls == 0 && services.stop_calls == 0);
+  return true;
+}
+
 bool run_case(FakeServices &services, const char *service_binary,
               const std::string &scenario) {
   services.scenario = scenario;
@@ -513,7 +563,8 @@ bool run_case(FakeServices &services, const char *service_binary,
   services.stop_calls = 0;
   services.mount_options.clear();
   services.mount_target.clear();
-  services.hold_authorization = scenario == "cancel-before-auth";
+  services.hold_authorization = scenario == "cancel-before-auth" ||
+                                scenario == "disconnect-before-auth";
   services.hold_systemd_job = scenario == "duplicate-active" ||
                               scenario == "cancel-after-dispatch";
 
@@ -536,6 +587,10 @@ bool run_case(FakeServices &services, const char *service_binary,
     (void)kill(child, SIGTERM);
     (void)waitpid(child, nullptr, 0);
     return false;
+  }
+  if (scenario.starts_with("disconnect-")) {
+    const bool passed = verify_requester_disconnect(services, scenario == "disconnect-before-auth");
+    return stop_storaged(child) && passed;
   }
 
   std::string operation_id;
@@ -594,7 +649,10 @@ bool run_case(FakeServices &services, const char *service_binary,
     services.held_systemd_job = nullptr;
   }
 
-  if (scenario == "stale-volume" || scenario == "unknown-volume") {
+  if (scenario == "deny-authorization") {
+    expected_state = static_cast<uint32_t>(plainroot::storaged::detail::OperationState::failed);
+    expected_error = static_cast<uint32_t>(plainroot::storaged::detail::OperationError::authorization_denied);
+  } else if (scenario == "stale-volume" || scenario == "unknown-volume") {
     expected_state = static_cast<uint32_t>(
         plainroot::storaged::detail::OperationState::failed);
     expected_error = static_cast<uint32_t>(
@@ -670,6 +728,7 @@ int main(int argc, char **argv) {
       "unmount-busy",       "stale-volume",      "unknown-volume",
       "partial-snapshot",   "mount-unplug",      "cancel-before-auth",
       "duplicate-active",   "cancel-after-dispatch",
+      "deny-authorization", "disconnect-before-auth", "disconnect-while-refreshing",
   };
   bool passed = true;
   for (const char *scenario : scenarios) {

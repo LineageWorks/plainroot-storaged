@@ -37,6 +37,7 @@ constexpr char kSystemdInterface[] = "org.freedesktop.systemd1.Manager";
 constexpr char kMountAction[] = "org.plainroot.storaged.mount-local";
 constexpr char kUnmountAction[] = "org.plainroot.storaged.unmount-local";
 constexpr size_t kMaximumOperations = 256;
+constexpr uint64_t kBusOwnerTimeoutUsec = 1'000'000;
 constexpr auto kTerminalOperationLifetime = std::chrono::minutes(10);
 
 struct Operation;
@@ -61,6 +62,7 @@ using plainroot::storaged::detail::OperationKind;
 using plainroot::storaged::detail::OperationState;
 using plainroot::storaged::detail::OperationStatus;
 using plainroot::storaged::detail::UnmountPlan;
+using plainroot::storaged::detail::operation_state_can_transition;
 using plainroot::storaged::detail::transition_operation;
 
 struct Operation {
@@ -83,12 +85,14 @@ struct Operation {
   plainroot_storage_snapshot *validation_snapshot = nullptr;
   sd_bus_slot *authorization_slot = nullptr;
   sd_bus_slot *systemd_slot = nullptr;
+  sd_bus_track *sender_track = nullptr;
   MountPlan mount_plan;
   UnmountPlan unmount_plan;
 
   ~Operation() {
     sd_bus_slot_unref(authorization_slot);
     sd_bus_slot_unref(systemd_slot);
+    sd_bus_track_unref(sender_track);
     plainroot_storage_snapshot_release_v1(validation_snapshot);
   }
 };
@@ -214,8 +218,11 @@ bool transition(Operation &operation, OperationState next,
                 OperationError error = OperationError::none) {
   if (!transition_operation(&operation.status, next, error))
     return false;
-  if (plainroot::storaged::detail::operation_state_is_terminal(next))
+  const bool terminal = plainroot::storaged::detail::operation_state_is_terminal(next);
+  if (terminal)
     operation.completed_at = std::chrono::steady_clock::now();
+  if (terminal || next == OperationState::starting_unit)
+    operation.sender_track = sd_bus_track_unref(operation.sender_track);
   emit_operation(operation);
   return true;
 }
@@ -298,6 +305,41 @@ void cancel_authorization(Operation &operation) {
       operation.manager->bus, nullptr, kPolkitName, kPolkitPath,
       kPolkitInterface, "CancelCheckAuthorization", ignore_async_reply,
       nullptr, "s", operation.id.c_str());
+}
+
+bool cancel_pending_operation(Operation &operation) {
+  if (!operation_state_can_transition(operation.status.state, OperationState::cancelled))
+    return false;
+  cancel_authorization(operation);
+  return transition(operation, OperationState::cancelled, OperationError::cancelled);
+}
+
+int sender_disconnected(sd_bus_track *, void *userdata) {
+  auto &operation = *static_cast<Operation *>(userdata);
+  (void)cancel_pending_operation(operation);
+  return 1;
+}
+
+int sender_has_owner(const Operation &operation) {
+  if (sd_bus_track_count(operation.sender_track) == 0)
+    return 0;
+  // The broker may know that the sender left before our watch is dispatched.
+  sd_bus_message *request = nullptr;
+  sd_bus_message *reply = nullptr;
+  int result = sd_bus_message_new_method_call(
+      operation.manager->bus, &request, "org.freedesktop.DBus",
+      "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner");
+  if (result >= 0)
+    result = sd_bus_message_append(request, "s", operation.sender.c_str());
+  if (result >= 0)
+    result = sd_bus_call(operation.manager->bus, request, kBusOwnerTimeoutUsec,
+                         nullptr, &reply);
+  int present = 0;
+  if (result >= 0)
+    result = sd_bus_message_read(reply, "b", &present);
+  sd_bus_message_unref(reply);
+  sd_bus_message_unref(request);
+  return result < 0 ? result : present;
 }
 
 void begin_refresh(Operation &operation) {
@@ -675,10 +717,13 @@ void request_reconciliation(Operation &operation) {
 }
 
 void begin_systemd(Operation &operation) {
-  if (!transition(operation, OperationState::starting_unit))
+  if (sd_bus_track_count(operation.sender_track) == 0) {
+    (void)cancel_pending_operation(operation);
     return;
+  }
 
-  if (operation.status.kind == OperationKind::mount) {
+  const bool mounting = operation.status.kind == OperationKind::mount;
+  if (mounting) {
     if (!ensure_mountpoint(operation.mount_plan, operation.caller_uid,
                            &operation.mountpoint_managed)) {
       fail(operation, OperationError::mountpoint_unavailable);
@@ -690,16 +735,15 @@ void begin_systemd(Operation &operation) {
   int result = sd_bus_message_new_method_call(
       operation.manager->bus, &message, kSystemdName, kSystemdPath,
       kSystemdInterface,
-      operation.status.kind == OperationKind::mount ? "StartTransientUnit"
-                                                     : "StopUnit");
+      mounting ? "StartTransientUnit" : "StopUnit");
   if (result < 0) {
-    if (operation.status.kind == OperationKind::mount)
+    if (mounting)
       remove_mountpoint(operation);
     fail(operation, OperationError::systemd_failed);
     return;
   }
 
-  if (operation.status.kind == OperationKind::mount) {
+  if (mounting) {
     result = sd_bus_message_append(message, "ss",
                                    operation.mount_plan.unit_name.c_str(),
                                    "fail");
@@ -710,14 +754,30 @@ void begin_systemd(Operation &operation) {
                                    operation.unmount_plan.unit_name.c_str(),
                                    "fail");
   }
-  if (result >= 0)
+  if (result >= 0) {
+    const int owner = sender_has_owner(operation);
+    if (owner <= 0) {
+      sd_bus_message_unref(message);
+      if (mounting)
+        remove_mountpoint(operation);
+      if (owner == 0)
+        (void)cancel_pending_operation(operation);
+      else
+        fail(operation, OperationError::authorization_unavailable);
+      return;
+    }
+    if (!transition(operation, OperationState::starting_unit)) {
+      sd_bus_message_unref(message);
+      if (mounting)
+        remove_mountpoint(operation);
+      return;
+    }
     result = sd_bus_call_async(operation.manager->bus, &operation.systemd_slot,
-                               message,
-                               systemd_reply,
-                               &operation, 0);
+                               message, systemd_reply, &operation, 0);
+  }
   sd_bus_message_unref(message);
   if (result < 0) {
-    if (operation.status.kind == OperationKind::mount)
+    if (mounting)
       remove_mountpoint(operation);
     fail(operation, OperationError::systemd_failed);
   }
@@ -983,6 +1043,13 @@ int request_operation(sd_bus_message *call,
   if (operation->id.empty())
     return reply_error(call, "org.freedesktop.DBus.Error.Failed",
                        "unable to create an operation identifier");
+  result = sd_bus_track_new(manager->bus, &operation->sender_track,
+                            sender_disconnected, operation.get());
+  if (result >= 0)
+    result = sd_bus_track_add_sender(operation->sender_track, call);
+  if (result < 0)
+    return reply_error(call, "org.freedesktop.DBus.Error.Failed",
+                       "unable to track the operation requester");
 
   const std::string operation_id = operation->id;
   auto *raw_operation = operation.get();
@@ -1161,16 +1228,8 @@ int plainroot_storaged_operations_cancel(sd_bus_message *call, void *userdata,
   if (sender == nullptr || operation->sender != sender)
     return reply_error(call, "org.freedesktop.DBus.Error.AccessDenied",
                        "operation belongs to another caller");
-  if (operation->status.state != OperationState::accepted &&
-      operation->status.state != OperationState::authorizing &&
-      operation->status.state != OperationState::refreshing_snapshot &&
-      operation->status.state != OperationState::validating)
+  if (!cancel_pending_operation(*operation))
     return reply_error(call, "org.plainroot.Storaged.Error.TooLate",
                        "the system operation has already started");
-  cancel_authorization(*operation);
-  if (!transition(*operation, OperationState::cancelled,
-                  OperationError::cancelled))
-    return reply_error(call, "org.freedesktop.DBus.Error.Failed",
-                       "unable to cancel operation");
   return sd_bus_reply_method_return(call, "");
 }

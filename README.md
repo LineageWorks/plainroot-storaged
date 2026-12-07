@@ -449,9 +449,10 @@ replies are treated as uncertain and reconciled. Bus deadlines participate in
 the service poll loop, so asynchronous calls can expire without unrelated bus
 traffic.
 
-Storaged's operation state machine permits cancellation before systemd
-dispatch. After dispatch, cancellation does not imply that the system operation
-failed; the service reconciles or reports `indeterminate`. Terminal operation
+Storaged permits explicit cancellation before systemd dispatch and cancels
+pending work when the requesting D-Bus connection closes. It checks the
+requester's presence again before handing work to systemd. After dispatch the
+service reconciles the operation or reports `indeterminate`. Terminal operation
 records become unqueryable after ten minutes and may be evicted sooner when
 the bounded history is full. Tests cover D-Bus operation creation, caller
 scoped status access, fail-closed behavior when Polkit is unavailable, and
@@ -459,7 +460,8 @@ state-machine transitions. An additional integration harness runs in private
 user and mount namespaces with fake Polkit, systemd, and catalog endpoints. It
 exercises mount and read-only unit properties, unmount and busy outcomes, stale
 and partial snapshots, device disappearance during reconciliation, duplicate
-requests, and cancellation before and after dispatch. This verifies Storaged's
+requests, explicit denial, requester loss during authorization and refresh,
+and cancellation before and after dispatch. This verifies Storaged's
 orchestration without invoking the host system manager or mounting a block
 device. Separate live acceptance on 2026-11-03 mounted the disposable VFAT
 `/dev/sdb1` read/write through Storaged, verified a user write/read/delete, and
