@@ -4,7 +4,9 @@
 
 #include <poll.h>
 #include <signal.h>
+#include <sys/signalfd.h>
 #include <systemd/sd-bus-vtable.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -21,10 +23,6 @@ namespace {
 constexpr char kBusName[] = "org.plainroot.Storaged";
 constexpr char kObjectPath[] = "/org/plainroot/Storaged";
 constexpr char kInterface[] = "org.plainroot.Storaged1";
-
-volatile sig_atomic_t g_stopping = 0;
-
-void handle_signal(int) { g_stopping = 1; }
 
 int reply_storage_error(sd_bus_message *call,
                         plainroot_storage_result_v1 result) {
@@ -299,6 +297,17 @@ int plainroot_storaged_service_start(plainroot_storaged_service *service,
                                      bool session_bus) {
   if (service == nullptr)
     return -EINVAL;
+  // Block shutdown signals before the catalog can start worker threads.
+  sigset_t shutdown_signals;
+  sigemptyset(&shutdown_signals);
+  sigaddset(&shutdown_signals, SIGINT);
+  sigaddset(&shutdown_signals, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &shutdown_signals, nullptr) != 0)
+    return -errno;
+  service->signal_fd = signalfd(-1, &shutdown_signals, SFD_CLOEXEC);
+  if (service->signal_fd < 0)
+    return -errno;
+
   int result = session_bus ? sd_bus_open_user(&service->bus)
                            : sd_bus_open_system(&service->bus);
   if (result < 0)
@@ -325,21 +334,14 @@ int plainroot_storaged_service_start(plainroot_storaged_service *service,
 
 int plainroot_storaged_service_run(plainroot_storaged_service *service) {
   if (service == nullptr || service->bus == nullptr ||
-      service->catalog == nullptr)
+      service->catalog == nullptr || service->signal_fd < 0)
     return -EINVAL;
-
-  struct sigaction action{};
-  action.sa_handler = handle_signal;
-  sigemptyset(&action.sa_mask);
-  if (sigaction(SIGINT, &action, nullptr) != 0 ||
-      sigaction(SIGTERM, &action, nullptr) != 0)
-    return -errno;
 
   const int bus_fd = sd_bus_get_fd(service->bus);
   if (bus_fd < 0)
     return bus_fd;
 
-  while (!g_stopping) {
+  for (;;) {
     int result;
     do {
       result = sd_bus_process(service->bus, nullptr);
@@ -377,20 +379,24 @@ int plainroot_storaged_service_run(plainroot_storaged_service *service) {
       poll_timeout_ms = static_cast<int>(
           std::min<uint64_t>(remaining_msec, static_cast<uint64_t>(INT_MAX)));
     }
-    std::array<pollfd, 2> descriptors{{
+    std::array<pollfd, 3> descriptors{{
         {bus_fd, static_cast<short>(bus_events), 0},
         {service->catalog_fd, POLLIN, 0},
+        {service->signal_fd, POLLIN, 0},
     }};
     do {
       result = poll(descriptors.data(), descriptors.size(), poll_timeout_ms);
-    } while (result < 0 && errno == EINTR && !g_stopping);
+    } while (result < 0 && errno == EINTR);
     if (result < 0) {
-      if (errno == EINTR && g_stopping)
-        break;
       std::fprintf(stderr, "plainroot-storaged: event poll failed: %s\n",
                    std::strerror(errno));
       return -errno;
     }
+
+    if ((descriptors[2].revents & POLLIN) != 0)
+      return 0;
+    if ((descriptors[2].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+      return -EIO;
 
     if ((descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
       std::fprintf(stderr,
@@ -414,7 +420,6 @@ int plainroot_storaged_service_run(plainroot_storaged_service *service) {
                      static_cast<unsigned int>(dispatch_result));
     }
   }
-  return 0;
 }
 
 void plainroot_storaged_service_stop(plainroot_storaged_service *service) {
@@ -433,4 +438,7 @@ void plainroot_storaged_service_stop(plainroot_storaged_service *service) {
     (void)plainroot_storage_catalog_release_v1(service->catalog);
   service->catalog = nullptr;
   service->catalog_fd = -1;
+  if (service->signal_fd >= 0)
+    close(service->signal_fd);
+  service->signal_fd = -1;
 }

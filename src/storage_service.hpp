@@ -12,6 +12,7 @@ struct plainroot_storaged_service {
   plainroot_storage_catalog *catalog = nullptr;
   plainroot_storaged_operation_manager *operations = nullptr;
   int catalog_fd = -1;
+  int signal_fd = -1;
 };
 
 int plainroot_storaged_service_start(plainroot_storaged_service *service,
